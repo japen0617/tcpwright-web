@@ -21,6 +21,8 @@ import (
 	"pcap-console/internal/webui"
 )
 
+var version = "dev"
+
 func decodeStrictJSON(raw []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -43,11 +45,16 @@ func main() {
 	cfgPath := fs.String("config", "", "CLI 模式：指定單筆 job.json 路徑")
 	batchPath := fs.String("batch", "", "CLI 模式：指定多筆 batch_jobs.json 路徑")
 	dryRun := fs.Bool("dry-run", true, "CLI 模式是否僅預覽指令（預設 true）")
+	showVersion := fs.Bool("version", false, "顯示版本資訊並離開")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		os.Exit(2)
+	}
+	if *showVersion {
+		fmt.Printf("pcap-console %s\n", version)
+		return
 	}
 	if fs.NArg() > 0 {
 		log.Fatalf("偵測到未預期的額外參數: %v", fs.Args())

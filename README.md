@@ -116,6 +116,11 @@ pcap-console-go/
 │       └── server_test.go       # HTTP API、安全防護與非同步停止生命週期測試
 ├── webui_embed.go               # //go:embed tcprewrite_web_ui.html
 ├── tcprewrite_web_ui.html       # 內嵌單檔前端介面（支援 /api/* 串接與離線 Fallback CSS）
+├── scripts/
+│   └── build-linux.sh           # Linux 跨架構（amd64/arm64）單一靜態執行檔打包腳本
+├── .github/
+│   └── workflows/
+│       └── release.yml          # GitHub Actions：推送 v* tag 自動編譯並發布 GitHub Releases
 ├── go.mod                       # module pcap-console, go 1.22（零第三方套件）
 ├── requirement.txt              # 最小安裝套件、版本說明與環境檢核清單
 ├── README.md                    # 專案規格、架構階層與 Web / CLI 使用說明
@@ -241,6 +246,35 @@ go test -race -v -cover ./...
 CGO_ENABLED=0 go build -o pcap-console ./cmd/pcap-console
 ```
 
+### 免安裝 Go 部署（預編譯單檔與 GitHub Releases）
+
+本專案透過 `CGO_ENABLED=0` 編譯為**完全靜態、已內嵌網頁介面的單一執行檔**，複製到同架構 Linux 主機（`amd64` 或 `arm64`）後**不需要安裝 Go、Python 或 Node.js**；目標主機僅需安裝系統封包工具（`tcpreplay` 與 `tshark`／`wireshark-cli`）。
+
+#### 1. 目標主機直接下載執行（自 GitHub Releases）
+```bash
+# 以 amd64 為例（arm64 請改為 pcap-console-linux-arm64）
+curl -fLO https://github.com/japen0617/tcpwright-web/releases/latest/download/pcap-console-linux-amd64
+curl -fLO https://github.com/japen0617/tcpwright-web/releases/latest/download/SHA256SUMS.txt
+grep pcap-console-linux-amd64 SHA256SUMS.txt | sha256sum -c -
+chmod +x pcap-console-linux-amd64
+./pcap-console-linux-amd64 -version
+./pcap-console-linux-amd64 -web -addr 127.0.0.1:8000
+```
+
+#### 2. 維護者本機跨架構打包（內網離線分發）
+```bash
+./scripts/build-linux.sh
+```
+會在 `dist/` 產出 `pcap-console-linux-amd64`、`pcap-console-linux-arm64` 與 `SHA256SUMS.txt`（已列入 `.gitignore`，不進版控）。
+
+#### 3. 維護者自動發布至 GitHub Releases
+推送 `v*` 版本標籤後，`.github/workflows/release.yml` 會自動執行 `go vet`、`go test -race`、跨架構編譯並上傳至 GitHub Releases：
+```bash
+git checkout main && git pull
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ---
 
 ## 使用方式一：Web 控制台模式
@@ -344,6 +378,7 @@ curl -s -X POST http://127.0.0.1:8000/api/verify \
 | `-config` | `""` | 指定單筆 `job.json` 設定檔路徑（不可與 `-batch` 或 `-web` 併用） |
 | `-batch` | `""` | 指定批次 `batch_jobs.json` 檔案路徑（不可與 `-config` 或 `-web` 併用） |
 | `-dry-run` | `true` | 是否僅預覽計畫指令而不實際執行外部工具（會覆寫 JSON 中的 `dry_run`） |
+| `-version` | `false` | 顯示版本資訊並離開 |
 
 > 不可帶入額外未定義的位置參數，否則程式會中止並回報錯誤。
 
@@ -502,4 +537,4 @@ arp -an
 
 - **權限區分**：`tcpprep`、`tcprewrite`、`tshark`、`capinfos` 與 `editcap` 皆不需要 root 權限；僅 `tcpreplay` 真實發送封包需要 `sudo` 或 `CAP_NET_RAW`／`CAP_NET_ADMIN`。
 - **MTU 參數分離**：已依 `tcprewrite(1)` 規範拆分為 `rewrite.mtu`（整數，對應 `--mtu=<N>`）與 `rewrite.mtu_trunc`（布林，對應 `--mtu-trunc`）。
-- **版本控管忽略規則**：`.gitignore` 已預設排除編譯後的 `/pcap-console`、`/upload/`、`*.pcap`、`*.pcapng`、`*.cache`、`job.json`、`batch_jobs.json` 與 `run_batch.sh`，避免大型封包或本機設定誤提交。
+- **版本控管忽略規則**：`.gitignore` 已預設排除編譯後的 `/pcap-console`、`/upload/`、`/dist/`、`*.pcap`、`*.pcapng`、`*.cache`、`job.json`、`batch_jobs.json` 與 `run_batch.sh`，避免大型封包、建置產物或本機設定誤提交。

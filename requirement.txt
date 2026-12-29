@@ -28,7 +28,15 @@
     sudo setcap cap_net_raw,cap_net_admin=eip $(which tcpreplay)
 
 [2. 最小編譯期套件（從原始碼建置需要；直接執行預編譯單檔則免裝）]
-- Go 工具鏈（golang-go）：
+- 預編譯單檔（免裝 Go，建議用於其他 Linux 測試設備）：
+  - 直接自 GitHub Releases 下載對應架構執行檔（亦可使用 ./scripts/build-linux.sh 自行跨架構打包至 dist/）：
+    - Linux x86_64：pcap-console-linux-amd64
+    - Linux ARM64：pcap-console-linux-arm64
+    - 校驗清單：SHA256SUMS.txt（執行 sha256sum -c 驗證）
+  - 維護者推送 v* 標籤（例如 git tag v1.0.0 && git push origin v1.0.0）後，
+    .github/workflows/release.yml 會自動完成測試、編譯並發布至 GitHub Releases。
+  - 注意：即使使用預編譯單檔免裝 Go，目標設備仍須安裝下方第 3 節的系統封包工具套件（tcpreplay 與 tshark）。
+- Go 工具鏈（golang-go，僅從原始碼編譯需要）：
   - 最低版本需求：Go >= 1.22（對應 go.mod 宣告 go 1.22）
   - 本機實測驗證版本：go1.26.8 linux/amd64
   - 第三方 Go 模組：無（零外部相依，無 go.sum，支援完全離線編譯）
