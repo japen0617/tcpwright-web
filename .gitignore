@@ -1,4 +1,6 @@
 /pcap-console
+/upload/
+/dist/
 *.pcap
 *.pcapng
 *.cache

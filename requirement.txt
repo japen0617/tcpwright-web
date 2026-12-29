@@ -10,17 +10,33 @@
 # ==============================================================================
 
 [1. 最小作業系統與權限需求]
-- 作業系統：Linux（建議 Ubuntu 22.04 / 24.04 / 26.04 LTS）
+- 作業系統：Linux（支援 Ubuntu / Debian、RHEL / Rocky / AlmaLinux / Fedora、Arch Linux、openSUSE、Alpine Linux）
   - 本機實測驗證環境：Ubuntu 26.04.1 LTS (Resolute Raccoon) x86_64
   - 說明：internal/runner 使用 POSIX syscall.SysProcAttr{Setpgid: true} 與
-    syscall.Kill(-pid, syscall.SIGTERM) 控管子程序群組中止，非 Windows 原生支援。
+    syscall.Kill(-pid, syscall.SIGTERM) 控管子程序群組中止，不支援原生 Windows PowerShell / CMD 編譯或執行後端。
+- Windows 使用方式：
+  - 方案 A（推薦，完整改寫與驗證）：Windows 10 / 11 安裝 WSL2 Ubuntu（wsl --install -d Ubuntu），
+    於 WSL2 內依 Ubuntu 步驟安裝套件並啟動 ./pcap-console -web -addr 127.0.0.1:8000，
+    再由 Windows 瀏覽器開啟 http://127.0.0.1:8000。
+    註：WSL2 預設為 NAT 虛擬網卡，若需對實體網路送出 L2 真實重放流量（tcpreplay），
+    請改於實體 Linux 測試機或橋接網路模式的 Linux VM 執行。
+  - 方案 B（僅離線組裝設定）：以 Windows 瀏覽器直接雙擊開啟 tcprewrite_web_ui.html，
+    匯出 job.json / batch_jobs.json / run_batch.sh 至 Linux 測試機執行。
 - 執行權限：
   - tcpprep / tcprewrite / tshark / capinfos / editcap：一般使用者即可執行（免特權）。
   - tcpreplay（真實發送封包至網卡）：需使用 root/sudo，或授權 Capabilities：
     sudo setcap cap_net_raw,cap_net_admin=eip $(which tcpreplay)
 
 [2. 最小編譯期套件（從原始碼建置需要；直接執行預編譯單檔則免裝）]
-- Go 工具鏈（golang-go）：
+- 預編譯單檔（免裝 Go，建議用於其他 Linux 測試設備）：
+  - 直接自 GitHub Releases 下載對應架構執行檔（亦可使用 ./scripts/build-linux.sh 自行跨架構打包至 dist/）：
+    - Linux x86_64：pcap-console-linux-amd64
+    - Linux ARM64：pcap-console-linux-arm64
+    - 校驗清單：SHA256SUMS.txt（執行 sha256sum -c 驗證）
+  - 維護者推送 v* 標籤（例如 git tag v1.0.0 && git push origin v1.0.0）後，
+    .github/workflows/release.yml 會自動完成測試、編譯並發布至 GitHub Releases。
+  - 注意：即使使用預編譯單檔免裝 Go，目標設備仍須安裝下方第 3 節的系統封包工具套件（tcpreplay 與 tshark）。
+- Go 工具鏈（golang-go，僅從原始碼編譯需要）：
   - 最低版本需求：Go >= 1.22（對應 go.mod 宣告 go 1.22）
   - 本機實測驗證版本：go1.26.8 linux/amd64
   - 第三方 Go 模組：無（零外部相依，無 go.sum，支援完全離線編譯）
@@ -48,15 +64,33 @@
    - 各工具用途：
      - tshark   ：/api/verify 封包抽樣與 UDP/TCP Checksum 檢查，以及 fix_frag_udp 分片 UDP Checksum 計算
      - capinfos ：/api/verify 精確封包數量統計（capinfos -M）
-     - editcap  ：將 .pcapng 轉換為標準 libpcap (.pcap)（editcap -F pcap in.pcapng out.pcap）
-   - 必要性：完整功能必填（若僅執行基礎 tcprewrite/tcpreplay 且不使用 /api/verify 與 fix_frag_udp，可只安裝 tcpreplay）
+     - editcap  ：上傳與 RunJob 執行期自動將 .pcapng 轉換為標準 libpcap (.pcap)，亦可手動執行 editcap -F pcap in.pcapng out.pcap
+   - 必要性：完整功能必填（若僅執行基礎 tcprewrite/tcpreplay 且不使用 /api/verify、.pcapng 自動轉檔與 fix_frag_udp，可只安裝 tcpreplay）
 
-- Ubuntu / Debian 最小安裝指令：
-  # 僅執行期（搭配已編譯之 pcap-console 單檔）
+- 各主要 Linux 發行版最小安裝指令：
+  # Ubuntu / Debian（僅執行期 / 含編譯）
   sudo apt update && sudo apt install -y tcpreplay tshark
-
-  # 完整建置＋執行期（從原始碼編譯並執行）
   sudo apt update && sudo apt install -y golang-go tcpreplay tshark
+
+  # RHEL / Rocky Linux / AlmaLinux / CentOS Stream 8/9（需先啟用 EPEL；tshark/capinfos/editcap 在 wireshark-cli）
+  sudo dnf install -y epel-release && sudo dnf install -y tcpreplay wireshark-cli
+  sudo dnf install -y golang
+
+  # Fedora
+  sudo dnf install -y tcpreplay wireshark-cli
+  sudo dnf install -y golang
+
+  # Arch Linux / Manjaro
+  sudo pacman -Syu --needed tcpreplay wireshark-cli
+  sudo pacman -Syu --needed go
+
+  # openSUSE Leap / Tumbleweed
+  sudo zypper install -y tcpreplay wireshark
+  sudo zypper install -y go
+
+  # Alpine Linux
+  sudo apk add --no-cache tcpreplay tshark
+  sudo apk add --no-cache go
 
 [4. 選用工具與前端環境]
 - git：從 GitHub 拉取原始碼或進行版本控制時需要（sudo apt install -y git）
@@ -82,6 +116,11 @@
 - Ubuntu 26.04 AppArmor：預設 tshark profile 可能限制讀取非 /tmp 路徑之 PCAP；
   本工具已統一透過 stdin（tshark -r -）餵入檔案內容以維持相容。
 - pcapng 格式限制：純 Go PatchUDPChecksums 僅原生解析標準 libpcap (.pcap)；
-  若來源為 .pcapng，請先執行：editcap -F pcap in.pcapng out.pcap
+  透過 /api/upload 上傳或 RunJob 實跑時，系統會自動呼叫 editcap -F pcap 轉檔；
+  若系統未安裝 editcap，請先安裝 tshark（或 wireshark-cli）或手動執行：editcap -F pcap in.pcapng out.pcap
+- 上傳與下載邊界：POST /api/upload 使用 multipart/form-data（欄位 file，預設上限 200 MiB，
+  儲存於 ./upload/，可透過 -upload-dir 與 -max-upload-mb 調整）；GET /api/download 僅允許下載
+  上傳目錄內或本次後端實跑產出的一般檔案。
 - 本機安全邊界：內建 Web 伺服器無帳號登入與路徑沙盒，僅允許本機 loopback 存取
-  並驗證 Content-Type / Origin / Sec-Fetch-Site；請維持綁定 127.0.0.1，切勿對公網開放。
+  並驗證 Content-Type（JSON API 為 application/json；上傳為 multipart/form-data）/ Origin / Sec-Fetch-Site；
+  請維持綁定 127.0.0.1，切勿對公網開放。

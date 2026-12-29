@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,21 +24,228 @@ import (
 )
 
 const (
-	maxPcapPacketBytes = 1 << 20 // 1 MiB 單封包上限，防止損毀檔造成 OOM
-	maxStreamLineBytes = 16 << 10
-	maxStreamAllBytes  = 4 << 20
-	maxRunLogLines     = 4000
-	cmdWaitDelay       = 3 * time.Second
+	maxPcapPacketBytes  = 1 << 20 // 1 MiB 單封包上限，防止損毀檔造成 OOM
+	maxStreamLineBytes  = 16 << 10
+	maxStreamAllBytes   = 4 << 20
+	maxRunLogLines      = 4000
+	maxInspectPackets   = 200000
+	maxInspectUniqueIPs = 50000
+	maxInspectTopIPs    = 10
+	cmdWaitDelay        = 3 * time.Second
 )
+
+// ErrEditcapNotFound 表示系統未安裝 editcap，無法自動將 .pcapng 轉換為標準 .pcap。
+var ErrEditcapNotFound = errors.New("找不到 editcap 指令，無法自動將 .pcapng 轉換為 .pcap（請安裝 tshark / wireshark-common）")
 
 // DerivePath 依既有檔名加上後綴並保留副檔名（委派給 schema.DerivePath 保持規則一致）。
 func DerivePath(base, suffix string) string {
 	return schema.DerivePath(base, suffix)
 }
 
+// DetectPcapFormatFromBytes 依檔案前 4 bytes Magic Header 判斷為標準 libpcap ("pcap") 或 pcapng ("pcapng")。
+func DetectPcapFormatFromBytes(header []byte) (string, error) {
+	if len(header) < 4 {
+		return "", errors.New("檔案過小，無法識別 PCAP / PCAPNG 檔頭")
+	}
+	switch binary.BigEndian.Uint32(header[0:4]) {
+	case 0xa1b2c3d4, 0xa1b23c4d, 0xd4c3b2a1, 0x4d3cb2a1:
+		return "pcap", nil
+	case 0x0a0d0d0a:
+		return "pcapng", nil
+	default:
+		return "", errors.New("非有效的 libpcap (.pcap) 或 pcapng (.pcapng) 檔案格式")
+	}
+}
+
+// DetectPcapFormat 讀取檔案開頭 Magic Header 判斷格式。
+func DetectPcapFormat(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var hdr [4]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return "", errors.New("檔案過小，無法識別 PCAP / PCAPNG 檔頭")
+	}
+	return DetectPcapFormatFromBytes(hdr[:])
+}
+
+// ConvertPcapngToPcap 透過 editcap -F pcap 將 .pcapng 原子轉換為標準 libpcap (.pcap)。
+func ConvertPcapngToPcap(ctx context.Context, srcPcapng, dstPcap string) error {
+	if _, err := exec.LookPath("editcap"); err != nil {
+		return ErrEditcapNotFound
+	}
+	srcAbs, err := filepath.Abs(srcPcapng)
+	if err != nil {
+		return fmt.Errorf("無法解析來源 pcapng 路徑: %w", err)
+	}
+	dstAbs, err := filepath.Abs(dstPcap)
+	if err != nil {
+		return fmt.Errorf("無法解析輸出 pcap 路徑: %w", err)
+	}
+	if srcAbs == dstAbs {
+		return errors.New("轉換輸出路徑不可與來源 pcapng 相同")
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstAbs), ".pcap-console-conv-*.pcap")
+	if err != nil {
+		return fmt.Errorf("建立暫存轉檔失敗: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := runCommandCapture(ctx, []string{"editcap", "-F", "pcap", srcAbs, tmpPath}); err != nil {
+		return fmt.Errorf("editcap 轉檔失敗: %w", err)
+	}
+	format, err := DetectPcapFormat(tmpPath)
+	if err != nil || format != "pcap" {
+		return fmt.Errorf("editcap 輸出並非有效的 libpcap 格式: %v", err)
+	}
+	if err := os.Rename(tmpPath, dstAbs); err != nil {
+		return fmt.Errorf("寫入轉檔結果失敗: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+// InspectPcap 以純 Go 標準函式庫串流掃描標準 libpcap，回傳封包統計、最大 VLAN 層數與前幾大來源／目的 IP。
+func InspectPcap(ctx context.Context, pcapPath string) (*schema.PcapSummary, error) {
+	absPath, err := filepath.Abs(pcapPath)
+	if err != nil {
+		return nil, fmt.Errorf("無法解析 pcap 路徑: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("找不到指定的 PCAP 檔案: %w", err)
+	}
+	if info.IsDir() {
+		return nil, errors.New("pcap_path 指向目錄，請指定有效的 PCAP 檔案")
+	}
+
+	f, err := os.Open(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 64*1024)
+
+	var gh [24]byte
+	if _, err := io.ReadFull(br, gh[:]); err != nil {
+		return nil, errors.New("檔案過小或無法讀取 PCAP Global Header")
+	}
+	format, err := DetectPcapFormatFromBytes(gh[0:4])
+	if err != nil {
+		return nil, err
+	}
+	summary := &schema.PcapSummary{
+		Format:    format,
+		TopSrcIPs: []schema.IPCount{},
+		TopDstIPs: []schema.IPCount{},
+	}
+	if format == "pcapng" {
+		return summary, nil
+	}
+
+	var order binary.ByteOrder
+	switch binary.BigEndian.Uint32(gh[0:4]) {
+	case 0xa1b2c3d4, 0xa1b23c4d:
+		order = binary.BigEndian
+	case 0xd4c3b2a1, 0x4d3cb2a1:
+		order = binary.LittleEndian
+	}
+	linktype := order.Uint32(gh[20:24])
+	summary.LinkType = linktype
+
+	srcCounts := make(map[[4]byte]int)
+	dstCounts := make(map[[4]byte]int)
+	var ph [16]byte
+	var buf []byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if summary.PacketCount >= maxInspectPackets {
+			summary.Truncated = true
+			break
+		}
+		_, err := io.ReadFull(br, ph[:])
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			summary.Truncated = true
+			break
+		}
+		inclLen := order.Uint32(ph[8:12])
+		if inclLen > maxPcapPacketBytes {
+			return nil, fmt.Errorf("封包長度 %d 超過安全上限 %d bytes（檔案可能已損毀）", inclLen, maxPcapPacketBytes)
+		}
+		if cap(buf) < int(inclLen) {
+			buf = make([]byte, inclLen)
+		}
+		pkt := buf[:inclLen]
+		if _, err := io.ReadFull(br, pkt); err != nil {
+			summary.Truncated = true
+			break
+		}
+		summary.PacketCount++
+
+		ipStart, vlanDepth, ok := findIPv4OffsetWithVLAN(linktype, pkt)
+		if vlanDepth > summary.MaxVLANDepth {
+			summary.MaxVLANDepth = vlanDepth
+		}
+		if ok && len(pkt) >= ipStart+20 && (pkt[ipStart]>>4) == 4 {
+			summary.IPv4Packets++
+			var srcIP, dstIP [4]byte
+			copy(srcIP[:], pkt[ipStart+12:ipStart+16])
+			copy(dstIP[:], pkt[ipStart+16:ipStart+20])
+			if _, exists := srcCounts[srcIP]; exists || len(srcCounts) < maxInspectUniqueIPs {
+				srcCounts[srcIP]++
+			} else {
+				summary.Truncated = true
+			}
+			if _, exists := dstCounts[dstIP]; exists || len(dstCounts) < maxInspectUniqueIPs {
+				dstCounts[dstIP]++
+			} else {
+				summary.Truncated = true
+			}
+		}
+	}
+
+	summary.TopSrcIPs = topIPCounts(srcCounts, maxInspectTopIPs)
+	summary.TopDstIPs = topIPCounts(dstCounts, maxInspectTopIPs)
+	return summary, nil
+}
+
+func topIPCounts(counts map[[4]byte]int, limit int) []schema.IPCount {
+	out := make([]schema.IPCount, 0, len(counts))
+	for ipBytes, cnt := range counts {
+		out = append(out, schema.IPCount{
+			IP:    netip.AddrFrom4(ipBytes).String(),
+			Count: cnt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].IP < out[j].IP
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
 // ToolAvailability 檢查系統是否已安裝相關封包工具。
 func ToolAvailability() map[string]bool {
-	tools := []string{"tcpprep", "tcprewrite", "tcpreplay", "tshark", "capinfos"}
+	tools := []string{"tcpprep", "tcprewrite", "tcpreplay", "tshark", "capinfos", "editcap"}
 	res := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		_, err := exec.LookPath(t)
@@ -45,9 +254,202 @@ func ToolAvailability() map[string]bool {
 	return res
 }
 
+// ListNetworkInterfaces 以純 Go 標準函式庫列舉本機網卡，並盡力從 /proc/net/route 與 /proc/net/arp 取得預設介面與 Gateway MAC。
+func ListNetworkInterfaces() (*schema.InterfacesResponse, error) {
+	rawIfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("列舉本機網路介面失敗: %w", err)
+	}
+
+	routeIface, gwIP := "", ""
+	if f, err := os.Open("/proc/net/route"); err == nil {
+		routeIface, gwIP = parseProcNetRoute(f)
+		_ = f.Close()
+	}
+	gwMAC := ""
+	if gwIP != "" {
+		if f, err := os.Open("/proc/net/arp"); err == nil {
+			gwMAC = parseProcNetARP(f, gwIP, routeIface)
+			_ = f.Close()
+		}
+	}
+
+	items := make([]schema.NetworkInterface, 0, len(rawIfaces))
+	for _, iface := range rawIfaces {
+		ipv4s := []string{}
+		if addrs, err := iface.Addrs(); err == nil {
+			for _, addr := range addrs {
+				if ipNet, ok := addr.(*net.IPNet); ok {
+					if v4 := ipNet.IP.To4(); v4 != nil {
+						ipv4s = append(ipv4s, v4.String())
+					}
+				}
+			}
+		}
+		items = append(items, schema.NetworkInterface{
+			Name:     iface.Name,
+			MAC:      strings.ToLower(iface.HardwareAddr.String()),
+			IPv4:     ipv4s,
+			MTU:      iface.MTU,
+			Up:       (iface.Flags & net.FlagUp) != 0,
+			Loopback: (iface.Flags & net.FlagLoopback) != 0,
+		})
+	}
+
+	defaultIdx := pickDefaultInterfaceIndex(items, routeIface)
+	defaultName := ""
+	if defaultIdx >= 0 {
+		items[defaultIdx].IsDefault = true
+		defaultName = items[defaultIdx].Name
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		ri, rj := ifaceSortRank(items[i]), ifaceSortRank(items[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return items[i].Name < items[j].Name
+	})
+
+	return &schema.InterfacesResponse{
+		DefaultInterface:  defaultName,
+		DefaultGatewayIP:  gwIP,
+		DefaultGatewayMAC: gwMAC,
+		Interfaces:        items,
+	}, nil
+}
+
+func isVirtualInterfaceName(name string) bool {
+	return strings.HasPrefix(name, "docker") ||
+		strings.HasPrefix(name, "veth") ||
+		strings.HasPrefix(name, "virbr") ||
+		strings.HasPrefix(name, "br-")
+}
+
+func pickDefaultInterfaceIndex(items []schema.NetworkInterface, routeIface string) int {
+	if routeIface != "" {
+		for i, it := range items {
+			if it.Name == routeIface && it.Up && !it.Loopback {
+				return i
+			}
+		}
+	}
+	for i, it := range items {
+		if it.Up && !it.Loopback && len(it.IPv4) > 0 && !isVirtualInterfaceName(it.Name) {
+			return i
+		}
+	}
+	for i, it := range items {
+		if it.Up && !it.Loopback && len(it.IPv4) > 0 {
+			return i
+		}
+	}
+	for i, it := range items {
+		if it.Up && !it.Loopback {
+			return i
+		}
+	}
+	for i, it := range items {
+		if !it.Loopback {
+			return i
+		}
+	}
+	if len(items) > 0 {
+		return 0
+	}
+	return -1
+}
+
+func ifaceSortRank(it schema.NetworkInterface) int {
+	switch {
+	case it.IsDefault:
+		return 0
+	case !it.Loopback && it.Up && len(it.IPv4) > 0:
+		return 1
+	case !it.Loopback && it.Up:
+		return 2
+	case !it.Loopback:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func parseProcNetRoute(r io.Reader) (string, string) {
+	sc := bufio.NewScanner(r)
+	if !sc.Scan() {
+		return "", ""
+	}
+	found := false
+	bestMetric := 0
+	bestIface := ""
+	bestGW := ""
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 8 {
+			continue
+		}
+		if fields[1] != "00000000" || fields[7] != "00000000" {
+			continue
+		}
+		flags, err := strconv.ParseUint(fields[3], 16, 32)
+		if err != nil || (flags&0x1) == 0 {
+			continue
+		}
+		metric, err := strconv.Atoi(fields[6])
+		if err != nil {
+			continue
+		}
+		if !found || metric < bestMetric {
+			found = true
+			bestMetric = metric
+			bestIface = fields[0]
+			gwVal, gwErr := strconv.ParseUint(fields[2], 16, 32)
+			if gwErr == nil && gwVal != 0 {
+				var b [4]byte
+				binary.NativeEndian.PutUint32(b[:], uint32(gwVal))
+				bestGW = netip.AddrFrom4(b).String()
+			} else {
+				bestGW = ""
+			}
+		}
+	}
+	return bestIface, bestGW
+}
+
+func parseProcNetARP(r io.Reader, targetIP, targetDev string) string {
+	sc := bufio.NewScanner(r)
+	if !sc.Scan() {
+		return ""
+	}
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 6 {
+			continue
+		}
+		if fields[0] != targetIP {
+			continue
+		}
+		if targetDev != "" && fields[5] != targetDev {
+			continue
+		}
+		flags, err := strconv.ParseUint(fields[2], 0, 32)
+		if err != nil || (flags&0x2) == 0 {
+			continue
+		}
+		mac := strings.ToLower(strings.TrimSpace(fields[3]))
+		if mac == "" || mac == "00:00:00:00:00:00" {
+			continue
+		}
+		return mac
+	}
+	return ""
+}
+
 // Plan 記錄單筆任務拆分後的各階段指令與後處理步驟。
 type Plan struct {
 	PrePostCmds          [][]string
+	CachePath            string
 	Pass1TempPlaceholder string
 	PostMode             string
 	PostInPath           string
@@ -89,6 +491,7 @@ func BuildPlan(job schema.JobPayload) (*Plan, error) {
 		if err != nil {
 			return nil, err
 		}
+		plan.CachePath = cacheAbs
 		plan.PrePostCmds = append(plan.PrePostCmds, []string{
 			"tcpprep", "--auto=" + job.TCPPrepMode, "-i", inp, "-o", cacheAbs,
 		})
@@ -202,11 +605,58 @@ func RunJob(ctx context.Context, job schema.JobPayload, onLog func(string)) ([]s
 	}
 
 	cmds := cloneCmds(plan.PrePostCmds)
-	if !dryRun && plan.Pass1TempPlaceholder != "" {
-		baseOut := plan.FinalOutPath
-		if plan.PostInPath != "" {
-			baseOut = plan.PostInPath
+	baseOut := plan.FinalOutPath
+	if plan.PostInPath != "" {
+		baseOut = plan.PostInPath
+	}
+	if !dryRun {
+		dirsToEnsure := []string{filepath.Dir(baseOut)}
+		if plan.CachePath != "" {
+			dirsToEnsure = append(dirsToEnsure, filepath.Dir(plan.CachePath))
 		}
+		if plan.PostOutPath != "" {
+			dirsToEnsure = append(dirsToEnsure, filepath.Dir(plan.PostOutPath))
+		}
+		for _, d := range dirsToEnsure {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return logs, fmt.Errorf("建立輸出或快取目錄 %s 失敗: %w", d, err)
+			}
+		}
+
+		inpAbs, err := filepath.Abs(job.InputPcap)
+		if err != nil {
+			return logs, err
+		}
+		format, fmtErr := DetectPcapFormat(inpAbs)
+		if fmtErr != nil {
+			return logs, fmt.Errorf("檢查來源 PCAP 格式失敗: %w", fmtErr)
+		}
+		if format == "pcapng" {
+			convFile, err := os.CreateTemp(filepath.Dir(baseOut), ".pcap-console-pcapng-*.pcap")
+			if err != nil {
+				return logs, fmt.Errorf("建立 pcapng 暫存轉檔失敗: %w", err)
+			}
+			convPath := convFile.Name()
+			_ = convFile.Close()
+			defer os.Remove(convPath)
+
+			if err := ConvertPcapngToPcap(ctx, inpAbs, convPath); err != nil {
+				return logs, err
+			}
+			emit("[INFO] 偵測到 .pcapng，已透過 editcap 自動轉為暫存 .pcap 進行處理")
+			oldInArg := "--infile=" + inpAbs
+			for i := range cmds {
+				for j := range cmds[i] {
+					if cmds[i][j] == oldInArg {
+						cmds[i][j] = "--infile=" + convPath
+					} else if cmds[i][0] == "tcpprep" && j > 0 && cmds[i][j-1] == "-i" && cmds[i][j] == inpAbs {
+						cmds[i][j] = convPath
+					}
+				}
+			}
+		}
+	}
+	if !dryRun && plan.Pass1TempPlaceholder != "" {
 		tmpFile, err := os.CreateTemp(filepath.Dir(baseOut), ".pcap-console-vlan1-*.pcap")
 		if err != nil {
 			return logs, fmt.Errorf("建立 QinQ Pass 1 暫存檔失敗: %w", err)
@@ -424,6 +874,9 @@ func PatchUDPChecksums(ctx context.Context, srcPath, dstPath, mode string, overr
 		return 0, fmt.Errorf("不支援的 libpcap linktype: %d（目前支援 Ethernet=1、Raw IP=101、Linux SLL=113）", linktype)
 	}
 
+	if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
+		return 0, fmt.Errorf("建立後處理輸出目錄失敗: %w", err)
+	}
 	tmpFile, err := os.CreateTemp(filepath.Dir(dstAbs), ".pcap-console-post-*.pcap")
 	if err != nil {
 		return 0, err
@@ -537,36 +990,43 @@ func PatchUDPChecksums(ctx context.Context, srcPath, dstPath, mode string, overr
 }
 
 func findIPv4Offset(linktype uint32, pkt []byte) (int, bool) {
+	off, _, ok := findIPv4OffsetWithVLAN(linktype, pkt)
+	return off, ok
+}
+
+func findIPv4OffsetWithVLAN(linktype uint32, pkt []byte) (int, int, bool) {
 	switch linktype {
 	case 1: // DLT_EN10MB (Ethernet + optional 802.1Q / QinQ / 0x9100)
 		if len(pkt) < 14 {
-			return 0, false
+			return 0, 0, false
 		}
 		off := 12
+		vlanDepth := 0
 		ethType := binary.BigEndian.Uint16(pkt[off : off+2])
 		for (ethType == 0x8100 || ethType == 0x88a8 || ethType == 0x9100) && len(pkt) >= off+6 {
+			vlanDepth++
 			off += 4
 			ethType = binary.BigEndian.Uint16(pkt[off : off+2])
 		}
 		if ethType != 0x0800 {
-			return 0, false
+			return 0, vlanDepth, false
 		}
-		return off + 2, true
+		return off + 2, vlanDepth, true
 	case 101: // DLT_RAW
 		if len(pkt) < 20 {
-			return 0, false
+			return 0, 0, false
 		}
-		return 0, true
+		return 0, 0, true
 	case 113: // DLT_LINUX_SLL
 		if len(pkt) < 16 {
-			return 0, false
+			return 0, 0, false
 		}
 		if binary.BigEndian.Uint16(pkt[14:16]) != 0x0800 {
-			return 0, false
+			return 0, 0, false
 		}
-		return 16, true
+		return 16, 0, true
 	default:
-		return 0, false
+		return 0, 0, false
 	}
 }
 
