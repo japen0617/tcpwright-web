@@ -38,6 +38,8 @@ func main() {
 	fs := flag.NewFlagSet("pcap-console", flag.ContinueOnError)
 	webMode := fs.Bool("web", false, "啟動內建 Web 控制台伺服器")
 	addr := fs.String("addr", "127.0.0.1:8000", "Web 控制台監聽位址")
+	uploadDir := fs.String("upload-dir", "./upload", "Web 模式上傳 PCAP 存放目錄")
+	maxUploadMB := fs.Int("max-upload-mb", 200, "Web 模式單檔上傳上限（MiB）")
 	cfgPath := fs.String("config", "", "CLI 模式：指定單筆 job.json 路徑")
 	batchPath := fs.String("batch", "", "CLI 模式：指定多筆 batch_jobs.json 路徑")
 	dryRun := fs.Bool("dry-run", true, "CLI 模式是否僅預覽指令（預設 true）")
@@ -104,8 +106,13 @@ func main() {
 		return
 	}
 
+	if *maxUploadMB <= 0 {
+		log.Fatal("-max-upload-mb 必須大於 0")
+	}
+
 	// 未帶 -config / -batch 時預設或指定 -web 啟動 Web 控制台
 	srv := webui.NewServerWithContext(ctx, pcapconsole.EmbeddedWebUIHTML, *addr)
+	srv.ConfigureUploads(*uploadDir, int64(*maxUploadMB)<<20)
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

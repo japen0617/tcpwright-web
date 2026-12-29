@@ -34,6 +34,15 @@
     #toast { position: fixed; bottom: 20px; right: 20px; z-index: 50; background: #0f172a; color: #fff; padding: 10px 14px; border-radius: 12px; }
     #sim-log { background: #020617; color: #e2e8f0; padding: 12px; border-radius: 12px; overflow: auto; }
     #output-code { color: #6ee7b7; }
+    .seg-btn { font-size: 11px; font-weight: 500; padding: 4px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #475569; }
+    .seg-active { background: #ffffff; color: #0f172a; border-color: #cbd5e1; font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
+    .seg-inactive:hover { color: #0f172a; background: rgba(255, 255, 255, 0.5); }
+    .dropzone { border: 2px dashed #cbd5e1; border-radius: 12px; background: #f8fafc; padding: 16px; text-align: center; cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
+    .dropzone:hover, .dropzone-drag { border-color: #4f46e5; background: #eef2ff; }
+    .ip-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; cursor: pointer; }
+    .ip-chip:hover { border-color: #4f46e5; background: #eef2ff; color: #3730a3; }
+    .progress-track { width: 100%; height: 6px; border-radius: 9999px; background: #e2e8f0; overflow: hidden; }
+    .progress-bar { height: 100%; width: 0%; background: #4f46e5; transition: width 0.15s ease; }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
@@ -117,14 +126,90 @@
               </label>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label for="input_pcap" class="block text-xs font-medium text-slate-600 mb-1">來源 PCAP 路徑（input_pcap）</label>
-                <input id="input_pcap" type="text" placeholder="original.pcap" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-medium text-slate-600">來源 PCAP（input_pcap）</span>
+                <div class="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg" role="group" aria-label="來源 PCAP 輸入模式">
+                  <button type="button" id="btn-input-mode-upload" class="seg-btn seg-active">上傳 PCAP</button>
+                  <button type="button" id="btn-input-mode-manual" class="seg-btn seg-inactive">手動輸入路徑</button>
+                </div>
               </div>
+
+              <!-- Upload Mode Pane -->
+              <div id="input-upload-pane" class="space-y-2.5">
+                <div id="pcap-dropzone" class="dropzone" tabindex="0" role="button" aria-label="點擊或拖放 PCAP 檔案上傳">
+                  <input id="pcap-upload-input" type="file" accept=".pcap,.pcapng,.cap" class="hidden" />
+                  <div class="flex flex-col items-center gap-1.5">
+                    <i data-lucide="upload-cloud" class="w-6 h-6 text-indigo-500"></i>
+                    <p class="text-xs font-medium text-slate-800">點擊選擇或拖放 <code class="font-mono">.pcap</code> / <code class="font-mono">.pcapng</code> / <code class="font-mono">.cap</code> 檔案</p>
+                    <p class="text-[11px] text-slate-500">預設上限 200 MiB，儲存於 <code class="font-mono">./upload/</code>；<code class="font-mono">.pcapng</code> 會自動轉為 <code class="font-mono">.pcap</code></p>
+                  </div>
+                </div>
+
+                <div id="upload-progress-wrap" class="hidden space-y-1">
+                  <div class="flex items-center justify-between text-[11px] text-slate-600">
+                    <span id="upload-progress-label">上傳中...</span>
+                    <span id="upload-progress-pct" class="font-mono">0%</span>
+                  </div>
+                  <div class="progress-track">
+                    <div id="upload-progress-bar" class="progress-bar"></div>
+                  </div>
+                </div>
+
+                <div id="upload-result-card" class="hidden rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span id="upload-file-name" class="font-semibold text-slate-900 truncate"></span>
+                      <span id="upload-format-badge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 shrink-0"></span>
+                    </div>
+                    <button type="button" id="btn-reupload-pcap" class="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 shrink-0">重新上傳</button>
+                  </div>
+                  <div class="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                    <span>大小：<span id="upload-file-size" class="font-mono"></span></span>
+                    <span class="truncate">路徑：<code id="upload-saved-path" class="font-mono bg-white/80 px-1 rounded"></code></span>
+                  </div>
+                  <p id="upload-warning-text" class="hidden text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1"></p>
+                </div>
+              </div>
+
+              <!-- Manual Path Mode Pane -->
+              <div id="input-manual-pane" class="hidden space-y-1.5">
+                <div class="flex items-center gap-2">
+                  <input id="input_pcap" type="text" placeholder="original.pcap" class="cfg-input flex-1 min-w-0 px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                  <button type="button" id="btn-inspect-api" disabled title="需透過 ./pcap-console -web 開啟後啟用" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 transition">
+                    <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                    掃描 IP 摘要
+                  </button>
+                </div>
+                <p class="text-[11px] text-slate-400">適合數 GB 大型 PCAP 或離線產生 <code class="font-mono">job.json</code>；連線 Go 後端時可按「掃描 IP 摘要」偵測 VLAN 與 IP。</p>
+              </div>
+
+              <!-- Auto-detected PCAP Summary Card -->
+              <div id="pcap-summary-card" class="hidden rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 text-xs space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-700">
+                    <span class="font-semibold text-indigo-900">封包摘要</span>
+                    <span>總封包：<strong id="sum-packets" class="font-mono">0</strong></span>
+                    <span>IPv4：<strong id="sum-ipv4" class="font-mono">0</strong></span>
+                    <span>VLAN 層數：<strong id="sum-vlan" class="font-mono">0</strong></span>
+                    <span id="sum-truncated" class="hidden px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-medium">已達掃描上限</span>
+                  </div>
+                  <button type="button" id="btn-apply-vlan" class="hidden px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium transition"></button>
+                </div>
+                <div id="sum-src-wrap" class="hidden space-y-1">
+                  <div class="text-[11px] text-slate-600">偵測到的來源 IP（點選帶入「指定映射」左半部）：</div>
+                  <div id="sum-src-ips" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <div id="sum-dst-wrap" class="hidden space-y-1">
+                  <div class="text-[11px] text-slate-600">偵測到的目的 IP（點選帶入「指定映射」左半部）：</div>
+                  <div id="sum-dst-ips" class="flex flex-wrap gap-1.5"></div>
+                </div>
+              </div>
+
               <div>
                 <label for="output_pcap" class="block text-xs font-medium text-slate-600 mb-1">輸出 PCAP 路徑（output_pcap）</label>
-                <input id="output_pcap" type="text" placeholder="remove-vlan-twice.pcap" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                <input id="output_pcap" type="text" placeholder="upload/sample_rewritten.pcap" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                <p class="text-[11px] text-slate-400 mt-1">上傳後會自動建議輸出路徑（避免覆蓋原檔）；改寫完成可直接於右側下載。</p>
               </div>
             </div>
 
@@ -153,14 +238,39 @@
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label for="srcipmap" class="block text-xs font-medium text-slate-600 mb-1">來源 IP 映射（--srcipmap）</label>
-                <input id="srcipmap" type="text" placeholder="10.0.0.0/8:172.16.10.0/24" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-1">
+                  <label class="text-xs font-medium text-slate-600">來源 IP 改寫（--srcipmap）</label>
+                  <div class="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md">
+                    <button type="button" id="btn-src-mode-all" class="seg-btn seg-active">全部替換</button>
+                    <button type="button" id="btn-src-mode-map" class="seg-btn seg-inactive">指定映射</button>
+                  </div>
+                </div>
+                <div id="src-all-wrap">
+                  <input id="src_target_ip" type="text" placeholder="例如 10.20.30.40 或 172.16.10.0/24" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                  <p id="src-flag-preview" class="text-[11px] text-slate-400 mt-1 font-mono truncate">免填原 IP（留空代表不改寫）</p>
+                </div>
+                <div id="src-map-wrap" class="hidden">
+                  <input id="srcipmap" type="text" placeholder="10.0.0.0/8:172.16.10.0/24" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                  <p class="text-[11px] text-slate-400 mt-1">格式：<code class="font-mono">原CIDR:新CIDR</code>（左邊為比對條件，右邊為改寫結果）</p>
+                </div>
               </div>
-              <div>
-                <label for="dstipmap" class="block text-xs font-medium text-slate-600 mb-1">目的 IP 映射（--dstipmap）</label>
-                <input id="dstipmap" type="text" placeholder="0.0.0.0/0:1.1.1.1/32" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
-                <p class="text-[11px] text-slate-400 mt-1">全部導向單一目標可用 <code class="font-mono">0.0.0.0/0:1.1.1.1/32</code></p>
+              <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-1">
+                  <label class="text-xs font-medium text-slate-600">目的 IP 改寫（--dstipmap）</label>
+                  <div class="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md">
+                    <button type="button" id="btn-dst-mode-all" class="seg-btn seg-active">全部替換</button>
+                    <button type="button" id="btn-dst-mode-map" class="seg-btn seg-inactive">指定映射</button>
+                  </div>
+                </div>
+                <div id="dst-all-wrap">
+                  <input id="dst_target_ip" type="text" placeholder="例如 1.1.1.1 或 172.16.20.0/24" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                  <p id="dst-flag-preview" class="text-[11px] text-slate-400 mt-1 font-mono truncate">免填原 IP（留空代表不改寫）</p>
+                </div>
+                <div id="dst-map-wrap" class="hidden">
+                  <input id="dstipmap" type="text" placeholder="192.168.1.0/24:172.16.20.0/24" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                  <p class="text-[11px] text-slate-400 mt-1">格式：<code class="font-mono">原CIDR:新CIDR</code>（全部導向單一目標可用 <code class="font-mono">0.0.0.0/0:1.1.1.1/32</code>）</p>
+                </div>
               </div>
               <div>
                 <label for="enet_smac" class="block text-xs font-medium text-slate-600 mb-1">來源 MAC（--enet-smac）</label>
@@ -236,9 +346,18 @@
             </div>
 
             <div id="replay-fields" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label for="replay_interface" class="block text-xs font-medium text-slate-600 mb-1">輸出網卡介面（--intf1 / -i）</label>
+              <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-1">
+                  <label for="replay_interface" class="text-xs font-medium text-slate-600">輸出網卡介面（--intf1 / -i）</label>
+                  <button type="button" id="btn-refresh-ifaces" class="hidden text-[11px] font-medium text-indigo-600 hover:text-indigo-800 px-1.5 py-0.5 rounded hover:bg-indigo-50 transition">重新偵測</button>
+                </div>
+                <select id="replay_interface_select" class="hidden w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white"></select>
                 <input id="replay_interface" type="text" placeholder="eth1" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white" />
+                <div id="iface-helper-row" class="hidden flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                  <span id="iface-mac-info" class="font-mono"></span>
+                  <button type="button" id="btn-apply-smac" class="hidden px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-slate-700 text-[10px] font-medium transition">帶入來源 MAC</button>
+                  <button type="button" id="btn-apply-dmac" class="hidden px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-slate-700 text-[10px] font-medium transition">帶入目的(GW) MAC</button>
+                </div>
               </div>
               <div>
                 <label for="replay_loop" class="block text-xs font-medium text-slate-600 mb-1">迴圈次數（--loop / -l，0 為無限）</label>
@@ -316,18 +435,25 @@
                   <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
                   後端驗證 PCAP（/api/verify）
                 </button>
+                <button type="button" id="btn-download-output" class="hidden w-full px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                  <span id="btn-download-output-label" class="truncate">下載輸出 PCAP</span>
+                </button>
               </div>
             </div>
           </div>
 
           <!-- Simulated / Live Log Drawer -->
           <div id="sim-drawer" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2.5">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span id="sim-drawer-title" class="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                 <i data-lucide="terminal" class="w-4 h-4 text-emerald-600"></i>
                 流程模擬紀錄（非實際封包發送）
               </span>
-              <button type="button" id="btn-close-sim" class="text-xs text-slate-500 hover:text-slate-800">關閉</button>
+              <div class="flex items-center gap-2">
+                <button type="button" id="btn-download-output-drawer" class="hidden px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition">下載輸出 PCAP</button>
+                <button type="button" id="btn-close-sim" class="text-xs text-slate-500 hover:text-slate-800">關閉</button>
+              </div>
             </div>
             <div id="sim-log" class="bg-slate-950 text-slate-200 rounded-xl p-3 font-mono text-[11px] leading-relaxed space-y-1 max-h-60 overflow-auto"></div>
           </div>
@@ -413,7 +539,11 @@ sudo ./pcap-console -config job.json -dry-run=false</pre>
           <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
             <p class="font-semibold text-slate-800">內建 HTTP API 端點</p>
             <ul class="space-y-1 font-mono text-[11px] text-slate-700">
-              <li><span class="text-emerald-700 font-semibold">GET</span>  /api/health — 檢查 tcpprep/tcprewrite/tcpreplay/tshark/capinfos 就緒狀態</li>
+              <li><span class="text-emerald-700 font-semibold">GET</span>  /api/health — 檢查 tcpprep/tcprewrite/tcpreplay/tshark/capinfos/editcap 就緒狀態</li>
+              <li><span class="text-emerald-700 font-semibold">GET</span>  /api/interfaces — 自動偵測本機網卡名稱、MAC、IPv4 與預設 Gateway MAC</li>
+              <li><span class="text-indigo-700 font-semibold">POST</span> /api/upload — 上傳 PCAP/PCAPNG 至 ./upload/（預設 200 MiB，自動轉 .pcap 並掃描 IP/VLAN）</li>
+              <li><span class="text-indigo-700 font-semibold">POST</span> /api/inspect — 掃描本機 PCAP 封包數、VLAN 層數與 Top 來源／目的 IP</li>
+              <li><span class="text-emerald-700 font-semibold">GET</span>  /api/download — 下載上傳目錄內或本次實跑產出的 PCAP 檔（?path=...）</li>
               <li><span class="text-indigo-700 font-semibold">POST</span> /api/run — 執行單筆任務（預設 dry_run=true；支援 async 與 loop=0 背景執行）</li>
               <li><span class="text-indigo-700 font-semibold">POST</span> /api/run-batch — 循序執行多筆批次任務（上限 100 筆，格式為 BatchPayload）</li>
               <li><span class="text-emerald-700 font-semibold">GET</span>  /api/status — 查詢目前背景任務狀態與即時執行紀錄</li>
@@ -712,6 +842,16 @@ sudo ./pcap-console -config job.json -dry-run=false</pre>
     let simTimers = [];
     let statusPollTimer = null;
     let backendConnected = false;
+    let inputMode = 'upload';
+    let ipModes = { src: 'all', dst: 'all' };
+    let lastOutputPath = '';
+    let lastUploadMeta = null;
+    let lastPcapSummary = null;
+    let detectedInterfaces = [];
+    let detectedDefaultInterface = '';
+    let detectedGatewayIP = '';
+    let detectedGatewayMAC = '';
+    const PLACEHOLDER_IFACES = new Set(['', 'eth0', 'eth1', 'ens33']);
 
     try {
       const saved = localStorage.getItem('pcap_batch_jobs_v1');
@@ -853,10 +993,318 @@ sudo ./pcap-console -config job.json -dry-run=false</pre>
       return deriveWithSuffix(outputPath, suffix);
     }
 
+    function deriveCachePath(inputPath) {
+      const p = String(inputPath || '').trim();
+      if (!p) return '';
+      const slashIdx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+      const base = slashIdx >= 0 ? p.slice(slashIdx + 1) : p;
+      const dotIdx = base.lastIndexOf('.');
+      if (dotIdx > 0) {
+        return `${p.slice(0, slashIdx + 1 + dotIdx)}.cache`;
+      }
+      return `${p}.cache`;
+    }
+
     function normalizePathForCompare(p) {
       if (!p) return '';
       const cleaned = p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '');
       return cleaned.replace(/\/$/, '');
+    }
+
+    function formatBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+    }
+
+    function baseName(p) {
+      if (!p) return '';
+      const s = String(p);
+      const idx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+      return idx >= 0 ? s.slice(idx + 1) : s;
+    }
+
+    function buildAllReplaceMapping(rawVal) {
+      const v = String(rawVal ?? '').trim();
+      if (!v) return '';
+      if (v.startsWith('0.0.0.0/0:')) return v;
+      if (v.includes(':') && !v.startsWith('[')) return v;
+      if (v.includes('/')) return `0.0.0.0/0:${v}`;
+      return `0.0.0.0/0:${v}/32`;
+    }
+
+    function parseIPModeFromMapping(rawMapping) {
+      const v = String(rawMapping ?? '').trim();
+      if (!v) return { mode: 'all', target: '' };
+      const m = v.match(/^0\.0\.0\.0\/0:([^,]+)$/);
+      if (m) {
+        let tgt = m[1].trim();
+        if (tgt.endsWith('/32')) tgt = tgt.slice(0, -3);
+        return { mode: 'all', target: tgt };
+      }
+      return { mode: 'map', target: '' };
+    }
+
+    function setInputMode(mode) {
+      inputMode = mode === 'manual' ? 'manual' : 'upload';
+      const isUpload = inputMode === 'upload';
+      document.getElementById('input-upload-pane').classList.toggle('hidden', !isUpload);
+      document.getElementById('input-manual-pane').classList.toggle('hidden', isUpload);
+      document.getElementById('btn-input-mode-upload').classList.toggle('seg-active', isUpload);
+      document.getElementById('btn-input-mode-upload').classList.toggle('seg-inactive', !isUpload);
+      document.getElementById('btn-input-mode-manual').classList.toggle('seg-active', !isUpload);
+      document.getElementById('btn-input-mode-manual').classList.toggle('seg-inactive', isUpload);
+    }
+
+    function setIPMode(side, mode, syncInput = true) {
+      const next = mode === 'map' ? 'map' : 'all';
+      ipModes[side] = next;
+      const isAll = next === 'all';
+      document.getElementById(`${side}-all-wrap`).classList.toggle('hidden', !isAll);
+      document.getElementById(`${side}-map-wrap`).classList.toggle('hidden', isAll);
+      document.getElementById(`btn-${side}-mode-all`).classList.toggle('seg-active', isAll);
+      document.getElementById(`btn-${side}-mode-all`).classList.toggle('seg-inactive', !isAll);
+      document.getElementById(`btn-${side}-mode-map`).classList.toggle('seg-active', !isAll);
+      document.getElementById(`btn-${side}-mode-map`).classList.toggle('seg-inactive', isAll);
+
+      if (syncInput) {
+        const mapEl = document.getElementById(`${side}ipmap`);
+        const tgtEl = document.getElementById(`${side}_target_ip`);
+        if (isAll) {
+          const parsed = parseIPModeFromMapping(mapEl.value);
+          if (parsed.mode === 'all') {
+            tgtEl.value = parsed.target;
+          } else {
+            tgtEl.value = '';
+          }
+          mapEl.value = buildAllReplaceMapping(tgtEl.value);
+        } else if (!mapEl.value.trim() && tgtEl.value.trim()) {
+          mapEl.value = buildAllReplaceMapping(tgtEl.value);
+        }
+        readFormIntoState();
+        render();
+      }
+    }
+
+    function updateIPPreviews() {
+      ['src', 'dst'].forEach(side => {
+        const preview = document.getElementById(`${side}-flag-preview`);
+        const val = buildAllReplaceMapping(document.getElementById(`${side}_target_ip`).value);
+        if (!val) {
+          preview.textContent = '免填原 IP（留空代表不改寫）';
+        } else {
+          preview.textContent = `實際旗標：--${side}ipmap=${val}`;
+        }
+      });
+    }
+
+    function setLastOutputPath(path) {
+      lastOutputPath = String(path || '').trim();
+      const btnMain = document.getElementById('btn-download-output');
+      const btnLabel = document.getElementById('btn-download-output-label');
+      const btnDrawer = document.getElementById('btn-download-output-drawer');
+      if (lastOutputPath) {
+        const name = baseName(lastOutputPath);
+        btnLabel.textContent = `下載輸出 PCAP（${name}）`;
+        btnDrawer.textContent = `下載 ${name}`;
+        btnMain.classList.remove('hidden');
+        btnDrawer.classList.remove('hidden');
+      } else {
+        btnMain.classList.add('hidden');
+        btnDrawer.classList.add('hidden');
+      }
+    }
+
+    function triggerDownloadOutput() {
+      if (!lastOutputPath) return showToast('目前沒有可下載的輸出 PCAP');
+      const url = `/api/download?path=${encodeURIComponent(lastOutputPath)}`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = baseName(lastOutputPath) || 'output.pcap';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+
+    function renderUploadMeta(meta) {
+      lastUploadMeta = meta || null;
+      const card = document.getElementById('upload-result-card');
+      if (!meta) {
+        card.classList.add('hidden');
+        return;
+      }
+      card.classList.remove('hidden');
+      document.getElementById('upload-file-name').textContent = meta.original_name || baseName(meta.saved_path);
+      document.getElementById('upload-file-size').textContent = formatBytes(meta.size_bytes);
+      document.getElementById('upload-saved-path').textContent = meta.saved_path || '';
+
+      const badge = document.getElementById('upload-format-badge');
+      if (meta.offline) {
+        badge.textContent = '離線預覽';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 shrink-0';
+      } else if (meta.converted_from_pcapng) {
+        badge.textContent = '已由 .pcapng 自動轉換';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-800 shrink-0';
+      } else if (meta.summary?.format === 'pcapng') {
+        badge.textContent = '.pcapng（未轉換）';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 shrink-0';
+      } else {
+        badge.textContent = '標準 .pcap';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 shrink-0';
+      }
+
+      const warnEl = document.getElementById('upload-warning-text');
+      if (meta.warning) {
+        warnEl.textContent = `⚠ ${meta.warning}`;
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.textContent = '';
+        warnEl.classList.add('hidden');
+      }
+    }
+
+    function applyDetectedIP(side, ip) {
+      const mapEl = document.getElementById(`${side}ipmap`);
+      const existing = mapEl.value.trim();
+      let rhs = '';
+      if (existing && !existing.includes(',')) {
+        const colonIdx = existing.indexOf(':');
+        if (colonIdx >= 0) {
+          rhs = existing.slice(colonIdx + 1).trim();
+        }
+      }
+      setIPMode(side, 'map', false);
+      mapEl.value = `${ip}/32:${rhs}`;
+      readFormIntoState();
+      render();
+      mapEl.focus();
+      const pos = mapEl.value.length;
+      mapEl.setSelectionRange(pos, pos);
+      showToast(`已帶入${side === 'src' ? '來源' : '目的'} IP ${ip}/32，請於冒號後填入目標 IP`);
+    }
+
+    function renderPcapSummary(summary) {
+      lastPcapSummary = summary || null;
+      const card = document.getElementById('pcap-summary-card');
+      if (!summary || summary.format === 'pcapng' && !summary.packet_count) {
+        card.classList.add('hidden');
+        return;
+      }
+      card.classList.remove('hidden');
+      document.getElementById('sum-packets').textContent = String(summary.packet_count || 0);
+      document.getElementById('sum-ipv4').textContent = String(summary.ipv4_packets || 0);
+      document.getElementById('sum-vlan').textContent = String(summary.max_vlan_depth || 0);
+      document.getElementById('sum-truncated').classList.toggle('hidden', !summary.truncated);
+
+      const vlanBtn = document.getElementById('btn-apply-vlan');
+      const vlanDepth = Number(summary.max_vlan_depth) || 0;
+      if (vlanDepth > 0) {
+        const passes = Math.min(vlanDepth, 2);
+        vlanBtn.textContent = `偵測到 ${vlanDepth} 層 VLAN — 套用剝離 ×${passes}`;
+        vlanBtn.dataset.passes = String(passes);
+        vlanBtn.classList.remove('hidden');
+      } else {
+        vlanBtn.classList.add('hidden');
+      }
+
+      const fillChips = (side, wrapId, listId, items) => {
+        const wrap = document.getElementById(wrapId);
+        const list = document.getElementById(listId);
+        list.replaceChildren();
+        if (!Array.isArray(items) || !items.length) {
+          wrap.classList.add('hidden');
+          return;
+        }
+        wrap.classList.remove('hidden');
+        items.forEach(item => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ip-chip';
+          btn.textContent = `${item.ip} (${item.count})`;
+          btn.title = `點選帶入 ${item.ip}/32 至 ${side === 'src' ? '--srcipmap' : '--dstipmap'}`;
+          btn.addEventListener('click', () => applyDetectedIP(side, item.ip));
+          list.appendChild(btn);
+        });
+      };
+      fillChips('src', 'sum-src-wrap', 'sum-src-ips', summary.top_src_ips);
+      fillChips('dst', 'sum-dst-wrap', 'sum-dst-ips', summary.top_dst_ips);
+    }
+
+    function uploadPcapFile(file) {
+      if (!file) return;
+      if (!backendConnected) {
+        const suggested = deriveWithSuffix(file.name, '_rewritten');
+        document.getElementById('input_pcap').value = file.name;
+        document.getElementById('output_pcap').value = suggested;
+        const cacheEl = document.getElementById('cache_file');
+        if (document.getElementById('use_tcpprep').checked || cacheEl.value.trim()) {
+          cacheEl.value = deriveCachePath(file.name);
+        }
+        readFormIntoState();
+        render();
+        renderUploadMeta({
+          original_name: file.name,
+          saved_path: file.name,
+          size_bytes: file.size,
+          offline: true,
+          warning: '目前為離線預覽模式，僅帶入檔名供產生指令／job.json；要實際上傳檔案請透過 ./pcap-console -web 開啟。'
+        });
+        renderPcapSummary(null);
+        showToast('離線模式僅帶入檔名預覽');
+        return;
+      }
+
+      const progWrap = document.getElementById('upload-progress-wrap');
+      const progBar = document.getElementById('upload-progress-bar');
+      const progPct = document.getElementById('upload-progress-pct');
+      const progLabel = document.getElementById('upload-progress-label');
+      progWrap.classList.remove('hidden');
+      progBar.style.width = '0%';
+      progPct.textContent = '0%';
+      progLabel.textContent = `正在上傳 ${file.name}...`;
+
+      const form = new FormData();
+      form.append('file', file);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload');
+      xhr.upload.onprogress = (ev) => {
+        if (!ev.lengthComputable) return;
+        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+        progBar.style.width = `${pct}%`;
+        progPct.textContent = `${pct}%`;
+        if (pct >= 100) progLabel.textContent = '正在驗證格式、轉檔與掃描 IP 摘要...';
+      };
+      xhr.onerror = () => {
+        progWrap.classList.add('hidden');
+        showToast('上傳連線失敗，請確認 Go 後端狀態');
+      };
+      xhr.onload = () => {
+        progWrap.classList.add('hidden');
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+        if (xhr.status < 200 || xhr.status >= 300) {
+          showToast(`上傳失敗（HTTP ${xhr.status}）：${data.error || '未知錯誤'}`);
+          return;
+        }
+        document.getElementById('input_pcap').value = data.saved_path || '';
+        document.getElementById('output_pcap').value = data.suggested_output_path || '';
+        const cacheEl = document.getElementById('cache_file');
+        if (data.saved_path && (document.getElementById('use_tcpprep').checked || cacheEl.value.trim())) {
+          cacheEl.value = deriveCachePath(data.saved_path);
+        }
+        setLastOutputPath('');
+        readFormIntoState();
+        renderUploadMeta(data);
+        renderPcapSummary(data.summary || null);
+        render();
+        if (data.converted_from_pcapng) {
+          showToast(`已上傳並將 .pcapng 自動轉為 .pcap：${data.saved_path}`);
+        } else {
+          showToast(`上傳完成：${data.saved_path}`);
+        }
+      };
+      xhr.send(form);
     }
 
     function readFormIntoState() {
@@ -868,6 +1316,13 @@ sudo ./pcap-console -config job.json -dry-run=false</pre>
       const loopVal = loopRaw === '' ? 1 : parseInt(loopRaw, 10);
       const svRaw = document.getElementById('speed_value').value.trim();
       const svVal = svRaw === '' ? 0 : Number(svRaw);
+
+      if (ipModes.src === 'all') {
+        document.getElementById('srcipmap').value = buildAllReplaceMapping(document.getElementById('src_target_ip').value);
+      }
+      if (ipModes.dst === 'all') {
+        document.getElementById('dstipmap').value = buildAllReplaceMapping(document.getElementById('dst_target_ip').value);
+      }
 
       state = {
         input_pcap: document.getElementById('input_pcap').value.trim(),
@@ -914,6 +1369,13 @@ sudo ./pcap-console -config job.json -dry-run=false</pre>
       document.getElementById('dlt').value = VALID_DLTS.has(rw.dlt) ? rw.dlt : '';
       document.getElementById('srcipmap').value = rw.srcipmap;
       document.getElementById('dstipmap').value = rw.dstipmap;
+      const srcParsed = parseIPModeFromMapping(rw.srcipmap);
+      document.getElementById('src_target_ip').value = srcParsed.target;
+      setIPMode('src', srcParsed.mode, false);
+      const dstParsed = parseIPModeFromMapping(rw.dstipmap);
+      document.getElementById('dst_target_ip').value = dstParsed.target;
+      setIPMode('dst', dstParsed.mode, false);
+
       document.getElementById('pnat').value = rw.pnat;
       document.getElementById('enet_smac').value = rw.enet_smac;
       document.getElementById('enet_dmac').value = rw.enet_dmac;
@@ -1317,6 +1779,7 @@ func main() {
 
     function render() {
       syncConditionalFields();
+      updateIPPreviews();
       const { errors, warnings } = validate(state);
       const box = document.getElementById('validation-box');
       box.replaceChildren();
@@ -1470,7 +1933,7 @@ func main() {
 
         badges.replaceChildren();
         const tools = data.tools || {};
-        ['tcpprep', 'tcprewrite', 'tcpreplay', 'tshark', 'capinfos'].forEach(name => {
+        ['tcpprep', 'tcprewrite', 'tcpreplay', 'tshark', 'capinfos', 'editcap'].forEach(name => {
           const ok = Boolean(tools[name]);
           const pill = document.createElement('span');
           pill.className = `tool-pill ${ok ? 'tool-pill-ok' : 'tool-pill-miss'}`;
@@ -1484,6 +1947,93 @@ func main() {
         document.getElementById('btn-run-api').disabled = false;
         document.getElementById('btn-verify-api').disabled = false;
         document.getElementById('btn-run-batch-api').disabled = false;
+        document.getElementById('btn-inspect-api').disabled = false;
+        await loadHostInterfaces();
+      } catch (_) {}
+    }
+
+    function syncInterfaceControls() {
+      const sel = document.getElementById('replay_interface_select');
+      const helper = document.getElementById('iface-helper-row');
+      const macInfo = document.getElementById('iface-mac-info');
+      const smacBtn = document.getElementById('btn-apply-smac');
+      const dmacBtn = document.getElementById('btn-apply-dmac');
+      if (!detectedInterfaces.length) {
+        sel.classList.add('hidden');
+        helper.classList.add('hidden');
+        return;
+      }
+      const current = document.getElementById('replay_interface').value.trim();
+      const matched = detectedInterfaces.find(it => it.name === current);
+      sel.value = matched ? matched.name : '__custom__';
+
+      const parts = [];
+      if (matched?.mac) {
+        parts.push(`${matched.name} MAC: ${matched.mac}`);
+        smacBtn.classList.remove('hidden');
+        smacBtn.dataset.mac = matched.mac;
+      } else {
+        smacBtn.classList.add('hidden');
+      }
+      if (detectedGatewayMAC) {
+        parts.push(`GW(${detectedGatewayIP || 'default'}): ${detectedGatewayMAC}`);
+        dmacBtn.classList.remove('hidden');
+        dmacBtn.dataset.mac = detectedGatewayMAC;
+      } else {
+        dmacBtn.classList.add('hidden');
+      }
+      if (parts.length) {
+        macInfo.textContent = parts.join(' ｜ ');
+        helper.classList.remove('hidden');
+      } else {
+        helper.classList.add('hidden');
+      }
+    }
+
+    async function loadHostInterfaces(forceFill = false) {
+      if (!backendConnected) return;
+      try {
+        const resp = await fetch('/api/interfaces', { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        detectedInterfaces = Array.isArray(data.interfaces) ? data.interfaces : [];
+        detectedDefaultInterface = data.default_interface || '';
+        detectedGatewayIP = data.default_gateway_ip || '';
+        detectedGatewayMAC = data.default_gateway_mac || '';
+
+        const sel = document.getElementById('replay_interface_select');
+        const refreshBtn = document.getElementById('btn-refresh-ifaces');
+        sel.replaceChildren();
+        detectedInterfaces.forEach(it => {
+          const opt = document.createElement('option');
+          opt.value = it.name;
+          const ipText = Array.isArray(it.ipv4) && it.ipv4.length ? it.ipv4[0] : '無 IPv4';
+          const flags = [];
+          if (it.is_default) flags.push('預設');
+          if (it.loopback) flags.push('Loopback');
+          else flags.push(it.up ? 'UP' : 'DOWN');
+          opt.textContent = `${it.name} — ${ipText}（${flags.join(' / ')}）`;
+          sel.appendChild(opt);
+        });
+        const customOpt = document.createElement('option');
+        customOpt.value = '__custom__';
+        customOpt.textContent = '自訂網卡名稱（下方手動輸入）';
+        sel.appendChild(customOpt);
+
+        if (detectedInterfaces.length) {
+          sel.classList.remove('hidden');
+          refreshBtn.classList.remove('hidden');
+        }
+
+        const inp = document.getElementById('replay_interface');
+        const cur = inp.value.trim();
+        if (detectedDefaultInterface && (forceFill || PLACEHOLDER_IFACES.has(cur))) {
+          inp.value = detectedDefaultInterface;
+          readFormIntoState();
+          render();
+          if (forceFill) showToast(`已重新偵測並填入網卡：${detectedDefaultInterface}`);
+        }
+        syncInterfaceControls();
       } catch (_) {}
     }
 
@@ -1500,6 +2050,9 @@ func main() {
           if (!st.running) {
             stopStatusPolling();
             document.getElementById('btn-stop-api').disabled = true;
+            if (!st.canceled && !st.error && st.final_output_path) {
+              setLastOutputPath(st.final_output_path);
+            }
             const suffix = st.canceled ? '已中止' : (st.error ? '失敗' : '完成');
             setDrawer(`${titlePrefix} — ${suffix} (${st.job_id || ''})`, lines);
           } else {
@@ -1529,6 +2082,126 @@ func main() {
       });
     });
 
+    // Bind input source mode & upload controls
+    document.getElementById('btn-input-mode-upload').addEventListener('click', () => setInputMode('upload'));
+    document.getElementById('btn-input-mode-manual').addEventListener('click', () => setInputMode('manual'));
+
+    const dropzone = document.getElementById('pcap-dropzone');
+    const uploadInput = document.getElementById('pcap-upload-input');
+    dropzone.addEventListener('click', () => uploadInput.click());
+    dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        uploadInput.click();
+      }
+    });
+    ['dragenter', 'dragover'].forEach(evt => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add('dropzone-drag');
+      });
+    });
+    ['dragleave', 'drop'].forEach(evt => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('dropzone-drag');
+      });
+    });
+    dropzone.addEventListener('drop', (e) => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) uploadPcapFile(f);
+    });
+    uploadInput.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) uploadPcapFile(f);
+      e.target.value = '';
+    });
+    document.getElementById('btn-reupload-pcap').addEventListener('click', () => uploadInput.click());
+
+    // Bind IP mode toggles
+    document.getElementById('btn-src-mode-all').addEventListener('click', () => setIPMode('src', 'all', true));
+    document.getElementById('btn-src-mode-map').addEventListener('click', () => setIPMode('src', 'map', true));
+    document.getElementById('btn-dst-mode-all').addEventListener('click', () => setIPMode('dst', 'all', true));
+    document.getElementById('btn-dst-mode-map').addEventListener('click', () => setIPMode('dst', 'map', true));
+
+    // Bind VLAN auto-apply button
+    document.getElementById('btn-apply-vlan').addEventListener('click', (e) => {
+      const passes = e.currentTarget.dataset.passes || '1';
+      document.getElementById('vlan_strip_passes').value = passes;
+      readFormIntoState();
+      render();
+      showToast(`已自動套用 VLAN 剝離 ×${passes}`);
+    });
+
+    // Bind inspect & download buttons
+    document.getElementById('btn-inspect-api').addEventListener('click', async () => {
+      if (!backendConnected) return showToast('尚未連線至 Go 後端');
+      const p = document.getElementById('input_pcap').value.trim();
+      if (!p) return showToast('請先輸入來源 PCAP 路徑');
+      try {
+        const { ok, status, data } = await apiPost('/api/inspect', { pcap_path: p });
+        if (!ok) {
+          showToast(`掃描失敗（HTTP ${status}）：${data.error || '未知錯誤'}`);
+          return;
+        }
+        renderPcapSummary(data);
+        if (data.format === 'pcapng') {
+          showToast('偵測為 .pcapng；實跑時會自動轉為 .pcap（或改用上傳模式自動轉換）');
+        } else {
+          showToast(`掃描完成：共 ${data.packet_count} 封包，VLAN 層數 ${data.max_vlan_depth}`);
+        }
+      } catch (err) {
+        showToast(`掃描連線失敗：${err?.message || err}`);
+      }
+    });
+    document.getElementById('btn-download-output').addEventListener('click', triggerDownloadOutput);
+    document.getElementById('btn-download-output-drawer').addEventListener('click', triggerDownloadOutput);
+
+    // Bind network interface selector & MAC helpers
+    document.getElementById('replay_interface_select').addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (v === '__custom__') {
+        document.getElementById('replay_interface').focus();
+        syncInterfaceControls();
+        return;
+      }
+      document.getElementById('replay_interface').value = v;
+      readFormIntoState();
+      render();
+      syncInterfaceControls();
+    });
+    document.getElementById('replay_interface').addEventListener('input', () => {
+      syncInterfaceControls();
+    });
+    document.getElementById('btn-refresh-ifaces').addEventListener('click', () => loadHostInterfaces(true));
+    document.getElementById('btn-apply-smac').addEventListener('click', (e) => {
+      const mac = e.currentTarget.dataset.mac;
+      if (!mac) return;
+      document.getElementById('enet_smac').value = mac;
+      readFormIntoState();
+      render();
+      showToast(`已帶入來源 MAC：${mac}`);
+    });
+    document.getElementById('btn-apply-dmac').addEventListener('click', (e) => {
+      const mac = e.currentTarget.dataset.mac;
+      if (!mac) return;
+      document.getElementById('enet_dmac').value = mac;
+      readFormIntoState();
+      render();
+      showToast(`已帶入目的（GW）MAC：${mac}`);
+    });
+
+    // Auto-fill cache_file when enabling tcpprep with an empty cache path
+    document.getElementById('use_tcpprep').addEventListener('change', (e) => {
+      if (e.target.checked) {
+        const cacheEl = document.getElementById('cache_file');
+        const inpVal = document.getElementById('input_pcap').value.trim();
+        if (!cacheEl.value.trim() && inpVal) {
+          cacheEl.value = deriveCachePath(inpVal);
+        }
+      }
+    });
+
     // Bind inputs
     document.querySelectorAll('.cfg-input, #use_tcpprep, #fixcsum, #mtu_trunc, #replay_enabled, #dry_run').forEach(el => {
       el.addEventListener('input', () => { readFormIntoState(); render(); });
@@ -1541,7 +2214,11 @@ func main() {
         const p = PRESETS[btn.dataset.preset];
         if (!p) return;
         state = structuredClone(p);
+        if (detectedDefaultInterface && state.replay?.enabled && PLACEHOLDER_IFACES.has((state.replay.interface || '').trim())) {
+          state.replay.interface = detectedDefaultInterface;
+        }
         writeStateToForm();
+        syncInterfaceControls();
         render();
         showToast(`已套用範本：${btn.textContent}`);
       });
@@ -1549,6 +2226,9 @@ func main() {
 
     document.getElementById('btn-reset').addEventListener('click', () => {
       state = createEmptyState();
+      renderUploadMeta(null);
+      renderPcapSummary(null);
+      setLastOutputPath('');
       writeStateToForm();
       render();
       showToast('已重設為空白安全設定（dry_run=true）');
@@ -1642,6 +2322,7 @@ func main() {
 
       clearSimTimers();
       stopStatusPolling();
+      setLastOutputPath('');
       setDrawer('後端執行 (/api/run)', ['[INFO] 正在送出請求至 Go 後端...']);
       try {
         const { ok, status, data } = await apiPost('/api/run', state);
@@ -1655,6 +2336,9 @@ func main() {
           showToast(`背景任務已啟動：${data.job_id}`);
           startStatusPolling(`背景任務 (${data.dry_run ? 'Dry-Run' : 'Live'})`);
         } else {
+          if (!data.dry_run && data.final_output_path) {
+            setLastOutputPath(data.final_output_path);
+          }
           setDrawer(`後端執行完成（dry_run=${data.dry_run}）`, data.logs || []);
           showToast(`執行完成（${data.job_id || ''}）`);
         }
@@ -1674,7 +2358,7 @@ func main() {
 
     document.getElementById('btn-verify-api').addEventListener('click', async () => {
       if (!backendConnected) return showToast('尚未連線至 Go 後端');
-      const defaultPath = state.dry_run ? (state.input_pcap || state.output_pcap) : (state.output_pcap || state.input_pcap);
+      const defaultPath = lastOutputPath || (state.dry_run ? (state.input_pcap || state.output_pcap) : (state.output_pcap || state.input_pcap));
       const pcapPath = prompt('請輸入要驗證的本機 PCAP 路徑：', defaultPath || '');
       if (!pcapPath) return;
 
@@ -1724,6 +2408,7 @@ func main() {
       switchTab('builder');
       clearSimTimers();
       stopStatusPolling();
+      setLastOutputPath('');
       setDrawer('批次任務 (/api/run-batch)', [`[INFO] 正在送出 ${batchJobs.length} 筆批次任務...`]);
       try {
         const { ok, status, data } = await apiPost('/api/run-batch', payload);
@@ -1773,6 +2458,7 @@ func main() {
     });
 
     // Init
+    setInputMode('upload');
     writeStateToForm();
     render();
     probeBackendHealth();

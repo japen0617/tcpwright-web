@@ -398,3 +398,259 @@ echo "1\taa:bb\tcc:dd\t\t10.0.0.1\t10.0.0.2\t"
 	// Note: ensure flowKey mapping ignores mismatched srcIP
 	_ = netip.MustParseAddr("10.0.0.1")
 }
+
+func TestInspectPcapSummaryAndVLAN(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "multi.pcap")
+
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh := make([]byte, 24)
+	binary.BigEndian.PutUint32(gh[0:4], 0xd4c3b2a1)
+	binary.LittleEndian.PutUint16(gh[4:6], 2)
+	binary.LittleEndian.PutUint16(gh[6:8], 4)
+	binary.LittleEndian.PutUint32(gh[16:20], 65535)
+	binary.LittleEndian.PutUint32(gh[20:24], 1)
+	if _, err := f.Write(gh); err != nil {
+		t.Fatal(err)
+	}
+	writePkt := func(vlanTPIDs []uint16, src, dst [4]byte) {
+		t.Helper()
+		pkt := make([]byte, 14+len(vlanTPIDs)*4+20+8)
+		off := 12
+		for _, tpid := range vlanTPIDs {
+			binary.BigEndian.PutUint16(pkt[off:off+2], tpid)
+			binary.BigEndian.PutUint16(pkt[off+2:off+4], 100)
+			off += 4
+		}
+		binary.BigEndian.PutUint16(pkt[off:off+2], 0x0800)
+		ip := pkt[off+2:]
+		ip[0] = 0x45
+		ip[9] = 17
+		copy(ip[12:16], src[:])
+		copy(ip[16:20], dst[:])
+		ph := make([]byte, 16)
+		binary.LittleEndian.PutUint32(ph[8:12], uint32(len(pkt)))
+		binary.LittleEndian.PutUint32(ph[12:16], uint32(len(pkt)))
+		_, _ = f.Write(ph)
+		_, _ = f.Write(pkt)
+	}
+	writePkt([]uint16{0x88a8, 0x8100}, [4]byte{10, 0, 0, 2}, [4]byte{192, 168, 1, 10})
+	writePkt([]uint16{0x8100}, [4]byte{10, 0, 0, 2}, [4]byte{192, 168, 1, 20})
+	writePkt(nil, [4]byte{10, 0, 0, 1}, [4]byte{192, 168, 1, 10})
+	writePkt(nil, [4]byte{10, 0, 0, 3}, [4]byte{192, 168, 1, 10})
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := InspectPcap(context.Background(), path)
+	if err != nil {
+		t.Fatalf("InspectPcap failed: %v", err)
+	}
+	if sum.Format != "pcap" || sum.PacketCount != 4 || sum.IPv4Packets != 4 || sum.MaxVLANDepth != 2 {
+		t.Fatalf("unexpected summary counts: %+v", sum)
+	}
+	if len(sum.TopSrcIPs) != 3 || sum.TopSrcIPs[0].IP != "10.0.0.2" || sum.TopSrcIPs[0].Count != 2 {
+		t.Fatalf("unexpected TopSrcIPs: %+v", sum.TopSrcIPs)
+	}
+	// Tie-breaking must be ascending IP string
+	if sum.TopSrcIPs[1].IP != "10.0.0.1" || sum.TopSrcIPs[2].IP != "10.0.0.3" {
+		t.Fatalf("expected deterministic tie-break order, got %+v", sum.TopSrcIPs)
+	}
+	if len(sum.TopDstIPs) != 2 || sum.TopDstIPs[0].IP != "192.168.1.10" || sum.TopDstIPs[0].Count != 3 {
+		t.Fatalf("unexpected TopDstIPs: %+v", sum.TopDstIPs)
+	}
+
+	// Raw IP (101) and Linux SLL (113)
+	rawPath := filepath.Join(dir, "raw.pcap")
+	writeSyntheticPcap(t, rawPath, 0xd4c3b2a1, binary.LittleEndian, 101, nil, 1, 0, 0, 0)
+	if rSum, err := InspectPcap(context.Background(), rawPath); err != nil || rSum.IPv4Packets != 1 || rSum.MaxVLANDepth != 0 {
+		t.Fatalf("unexpected raw summary: %+v err=%v", rSum, err)
+	}
+	sllPath := filepath.Join(dir, "sll.pcap")
+	writeSyntheticPcap(t, sllPath, 0xd4c3b2a1, binary.LittleEndian, 113, nil, 1, 0, 0, 0)
+	if sSum, err := InspectPcap(context.Background(), sllPath); err != nil || sSum.IPv4Packets != 1 {
+		t.Fatalf("unexpected sll summary: %+v err=%v", sSum, err)
+	}
+}
+
+func TestConvertPcapngToPcapAndRunJobAutoConvert(t *testing.T) {
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	ngSrc := filepath.Join(dir, "in.pcapng")
+	pcapTemplate := filepath.Join(dir, "template.pcap")
+	writeSyntheticPcap(t, pcapTemplate, 0xd4c3b2a1, binary.LittleEndian, 1, nil, 0x1111, 0, 0, 0)
+	ngData := make([]byte, 32)
+	binary.BigEndian.PutUint32(ngData[0:4], 0x0a0d0d0a)
+	if err := os.WriteFile(ngSrc, ngData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing editcap -> ErrEditcapNotFound
+	t.Setenv("PATH", binDir)
+	if err := ConvertPcapngToPcap(context.Background(), ngSrc, filepath.Join(dir, "missing.pcap")); err != ErrEditcapNotFound {
+		t.Fatalf("expected ErrEditcapNotFound, got %v", err)
+	}
+
+	// Fake editcap & tcprewrite
+	writeExec := func(name, script string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExec("editcap", `/bin/cp "`+pcapTemplate+`" "$4"`)
+	writeExec("tcprewrite", `
+in=""; out=""
+for a in "$@"; do
+  case "$a" in
+    --infile=*) in="${a#--infile=}" ;;
+    --outfile=*) out="${a#--outfile=}" ;;
+  esac
+done
+/bin/cp "$in" "$out"
+echo "converted-ok"
+`)
+
+	dst := filepath.Join(dir, "out.pcap")
+	var logs []string
+	_, err := RunJob(context.Background(), schema.JobPayload{
+		InputPcap:  ngSrc,
+		OutputPcap: dst,
+		DryRun:     schema.BoolPtr(false),
+	}, func(line string) { logs = append(logs, line) })
+	if err != nil {
+		t.Fatalf("RunJob with pcapng failed: %v", err)
+	}
+	foundNotice := false
+	for _, l := range logs {
+		if strings.Contains(l, ".pcapng") && strings.Contains(l, "editcap") {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected pcapng auto-convert notice in logs, got %v", logs)
+	}
+	// Ensure temp pcapng conversion file was removed
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "pcap-console-pcapng-") {
+			t.Fatalf("expected temp pcapng converted file cleaned up, found %s", e.Name())
+		}
+	}
+	if fmtName, err := DetectPcapFormat(dst); err != nil || fmtName != "pcap" {
+		t.Fatalf("expected output to be valid pcap, got format=%q err=%v", fmtName, err)
+	}
+}
+
+func TestParseProcNetRouteAndARPAndListInterfaces(t *testing.T) {
+	// Route sample with non-default route, higher metric default route, down default route, and winning lower-metric default route
+	var gwBytes [4]byte
+	copy(gwBytes[:], []byte{172, 16, 103, 254})
+	gwHex := binary.NativeEndian.Uint32(gwBytes[:])
+	routeSample := strings.Join([]string{
+		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask",
+		"eth9\t00000000\t0100000A\t0002\t0\t0\t10\t00000000", // down (flag 0x1 missing)
+		"eth1\t00000000\t01010101\t0003\t0\t0\t200\t00000000",
+		"ens160\t006710AC\t00000000\t0001\t0\t0\t50\t00FFFFFF", // non-default
+		"ens160\t00000000\t" + strings.ToUpper(padHex8(gwHex)) + "\t0003\t0\t0\t100\t00000000",
+	}, "\n")
+	iface, gwIP := parseProcNetRoute(strings.NewReader(routeSample))
+	if iface != "ens160" || gwIP != "172.16.103.254" {
+		t.Fatalf("unexpected route parse: iface=%q gwIP=%q", iface, gwIP)
+	}
+
+	arpSample := strings.Join([]string{
+		"IP address\tHW type\tFlags\tHW address\tMask\tDevice",
+		"172.16.103.254\t0x1\t0x0\t00:00:00:00:00:00\t*\tens160", // incomplete
+		"172.16.103.254\t0x1\t0x2\t00:00:00:00:00:00\t*\tens160", // all zeros
+		"172.16.103.254\t0x1\t0x2\tAA:BB:CC:DD:EE:FF\t*\teth1",   // wrong dev
+		"172.16.103.254\t0x1\t0x2\tDC:E6:50:AE:FE:E6\t*\tens160", // match
+	}, "\n")
+	mac := parseProcNetARP(strings.NewReader(arpSample), "172.16.103.254", "ens160")
+	if mac != "dc:e6:50:ae:fe:e6" {
+		t.Fatalf("unexpected arp mac: %q", mac)
+	}
+
+	// Real host ListNetworkInterfaces smoke test
+	res, err := ListNetworkInterfaces()
+	if err != nil {
+		t.Fatalf("ListNetworkInterfaces failed: %v", err)
+	}
+	if res.Interfaces == nil || len(res.Interfaces) == 0 {
+		t.Fatalf("expected non-empty interfaces list, got %+v", res)
+	}
+	if res.DefaultInterface == "" {
+		t.Fatalf("expected non-empty DefaultInterface, got %+v", res)
+	}
+}
+
+func padHex8(v uint32) string {
+	const digits = "0123456789abcdef"
+	var b [8]byte
+	for i := 7; i >= 0; i-- {
+		b[i] = digits[v&0xf]
+		v >>= 4
+	}
+	return string(b[:])
+}
+
+func TestRunJobCreatesMissingOutputAndCacheDirs(t *testing.T) {
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	src := filepath.Join(dir, "in.pcap")
+	writeSyntheticPcap(t, src, 0xd4c3b2a1, binary.LittleEndian, 1, nil, 0x1234, 0, 0, 0)
+
+	cachePath := filepath.Join(dir, "nested", "cache", "origin.cache")
+	outPath := filepath.Join(dir, "nested", "out", "rewritten.pcap")
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeExec := func(name, script string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExec("tcpprep", `
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+echo "cache" > "$out"
+`)
+	writeExec("tcprewrite", `
+in=""; out=""
+for a in "$@"; do
+  case "$a" in
+    --infile=*) in="${a#--infile=}" ;;
+    --outfile=*) out="${a#--outfile=}" ;;
+  esac
+done
+/bin/cp "$in" "$out"
+`)
+
+	job := schema.JobPayload{
+		InputPcap:   src,
+		OutputPcap:  outPath,
+		CacheFile:   cachePath,
+		UseTCPPrep:  true,
+		TCPPrepMode: "bridge",
+		DryRun:      schema.BoolPtr(false),
+	}
+	if _, err := RunJob(context.Background(), job, nil); err != nil {
+		t.Fatalf("RunJob failed when parent dirs did not exist: %v", err)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("expected cache file created at %s: %v", cachePath, err)
+	}
+	if _, err := os.Stat(outPath); err != nil {
+		t.Fatalf("expected output pcap created at %s: %v", outPath, err)
+	}
+}
