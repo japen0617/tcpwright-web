@@ -1,0 +1,87 @@
+# ==============================================================================
+# PCAP Rewrite & Replay 控制台（pcap-console-go）- 最小安裝環境與套件需求清單
+# ==============================================================================
+# 說明：
+#   本專案採用純 Go 標準函式庫開發（零第三方 Go 套件、非 Python 專案，無需建立
+#   venv / pip install，亦不依賴 Python 或 Scapy）。
+#   請依使用方式安裝對應的最小套件集合：
+#     - 僅執行預編譯單檔：安裝「最小執行期系統封包工具套件」即可。
+#     - 從原始碼編譯建置：額外安裝「Go 工具鏈」。
+# ==============================================================================
+
+[1. 最小作業系統與權限需求]
+- 作業系統：Linux（建議 Ubuntu 22.04 / 24.04 / 26.04 LTS）
+  - 本機實測驗證環境：Ubuntu 26.04.1 LTS (Resolute Raccoon) x86_64
+  - 說明：internal/runner 使用 POSIX syscall.SysProcAttr{Setpgid: true} 與
+    syscall.Kill(-pid, syscall.SIGTERM) 控管子程序群組中止，非 Windows 原生支援。
+- 執行權限：
+  - tcpprep / tcprewrite / tshark / capinfos / editcap：一般使用者即可執行（免特權）。
+  - tcpreplay（真實發送封包至網卡）：需使用 root/sudo，或授權 Capabilities：
+    sudo setcap cap_net_raw,cap_net_admin=eip $(which tcpreplay)
+
+[2. 最小編譯期套件（從原始碼建置需要；直接執行預編譯單檔則免裝）]
+- Go 工具鏈（golang-go）：
+  - 最低版本需求：Go >= 1.22（對應 go.mod 宣告 go 1.22）
+  - 本機實測驗證版本：go1.26.8 linux/amd64
+  - 第三方 Go 模組：無（零外部相依，無 go.sum，支援完全離線編譯）
+  - Ubuntu 最小安裝指令：
+    sudo apt update && sudo apt install -y golang-go
+  - 註：若舊版發行版 repo 內的 Go 版本低於 1.22，請改由 https://go.dev/dl/ 下載安裝官方版本。
+
+[3. 最小執行期系統封包工具套件（必填／依功能）]
+1) tcpreplay 套件（一次提供 tcpprep、tcprewrite、tcpreplay）：
+   - 建議最低版本：>= 4.3（須支援 --enet-vlan=del、--mtu、--mtu-trunc、--fixcsum、--dlt、--pnat）
+   - 本機實測驗證版本：Ubuntu 套件 tcpreplay 4.5.2-1build1
+     - tcpprep    4.5.2
+     - tcprewrite 4.5.2
+     - tcpreplay  4.5.2
+   - apt 自動帶入之底層函式庫：libc6 (>= 2.38)、libdumbnet1 (>= 1.8)、libpcap0.8t64 (>= 1.5.1)（舊版 Ubuntu 為 libpcap0.8）
+   - 必要性：必填（所有分流、封包改寫與流量重放功能均依賴此套件）
+
+2) tshark 套件（自動帶入 wireshark-common，提供 tshark、capinfos、editcap）：
+   - 建議最低版本：>= 3.6（須支援 -o udp.check_checksum:TRUE、udp.checksum.status==0、udp.checksum_calculated 與 capinfos -M）
+   - 本機實測驗證版本：Ubuntu 套件 tshark 4.6.4-1 / wireshark-common 4.6.4-1
+     - TShark   (Wireshark) 4.6.4
+     - Capinfos (Wireshark) 4.6.4
+     - Editcap  (Wireshark) 4.6.4
+   - apt 自動帶入之主要函式庫：libglib2.0-0t64、libpcap0.8t64、libwireshark19、libwiretap16、libwsutil17、wireshark-common
+   - 各工具用途：
+     - tshark   ：/api/verify 封包抽樣與 UDP/TCP Checksum 檢查，以及 fix_frag_udp 分片 UDP Checksum 計算
+     - capinfos ：/api/verify 精確封包數量統計（capinfos -M）
+     - editcap  ：將 .pcapng 轉換為標準 libpcap (.pcap)（editcap -F pcap in.pcapng out.pcap）
+   - 必要性：完整功能必填（若僅執行基礎 tcprewrite/tcpreplay 且不使用 /api/verify 與 fix_frag_udp，可只安裝 tcpreplay）
+
+- Ubuntu / Debian 最小安裝指令：
+  # 僅執行期（搭配已編譯之 pcap-console 單檔）
+  sudo apt update && sudo apt install -y tcpreplay tshark
+
+  # 完整建置＋執行期（從原始碼編譯並執行）
+  sudo apt update && sudo apt install -y golang-go tcpreplay tshark
+
+[4. 選用工具與前端環境]
+- git：從 GitHub 拉取原始碼或進行版本控制時需要（sudo apt install -y git）
+- iproute2 / net-tools：查詢本機發送網卡 MAC（ip link）與 Gateway Router MAC（arp -an）
+- 現代瀏覽器（Chrome / Edge / Firefox / Safari）：使用 Web 控制台模式（http://127.0.0.1:8000）；無外網環境會自動套用內建 Fallback CSS
+
+[5. 版本檢核、測試與建置指令]
+- 工具版本檢核：
+  go version
+  tcprewrite --version | head -n 2
+  tcpprep --version | head -n 2
+  tcpreplay --version | head -n 2
+  tshark --version | head -n 2
+  capinfos --version | head -n 2
+  editcap --version | head -n 2
+
+- 靜態檢查、單元測試與編譯單一靜態執行檔：
+  go vet ./...
+  go test -race -v -cover ./...
+  CGO_ENABLED=0 go build -o pcap-console ./cmd/pcap-console
+
+[6. 已知環境注意事項]
+- Ubuntu 26.04 AppArmor：預設 tshark profile 可能限制讀取非 /tmp 路徑之 PCAP；
+  本工具已統一透過 stdin（tshark -r -）餵入檔案內容以維持相容。
+- pcapng 格式限制：純 Go PatchUDPChecksums 僅原生解析標準 libpcap (.pcap)；
+  若來源為 .pcapng，請先執行：editcap -F pcap in.pcapng out.pcap
+- 本機安全邊界：內建 Web 伺服器無帳號登入與路徑沙盒，僅允許本機 loopback 存取
+  並驗證 Content-Type / Origin / Sec-Fetch-Site；請維持綁定 127.0.0.1，切勿對公網開放。
