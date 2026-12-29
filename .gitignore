@@ -1,0 +1,8 @@
+/pcap-console
+*.pcap
+*.pcapng
+*.cache
+.DS_Store
+job.json
+batch_jobs.json
+run_batch.sh

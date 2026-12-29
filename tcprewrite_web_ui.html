@@ -1,0 +1,1781 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PCAP Rewrite &amp; Replay 網頁控制台（Go 版）</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+    body { font-family: 'Inter', 'Noto Sans TC', system-ui, -apple-system, sans-serif; }
+    code, pre, .font-mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .tab-active { background: #1e293b; color: #ffffff; }
+    .tab-inactive { color: #475569; }
+    .tab-inactive:hover { background: #e2e8f0; color: #0f172a; }
+    .subtab-active { border-bottom: 2px solid #4f46e5; color: #a5b4fc; font-weight: 600; }
+    .subtab-inactive { color: #94a3b8; border-bottom: 2px solid transparent; }
+    .subtab-inactive:hover { color: #e2e8f0; }
+    /* 離線 / 無外網環境 fallback 基礎樣式 */
+    .hidden { display: none !important; }
+    body { margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.5; }
+    header { background: #fff; border-bottom: 1px solid #e2e8f0; padding: 10px 16px; }
+    main { max-width: 80rem; margin: 0 auto; padding: 16px; }
+    pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+    input[type="text"], input[type="number"], select { box-sizing: border-box; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
+    button { cursor: pointer; border-radius: 8px; padding: 6px 10px; }
+    .tool-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight: 500; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; }
+    .tool-pill-ok { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+    .tool-pill-miss { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+    .tool-dot { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; background: #94a3b8; }
+    .tool-pill-ok .tool-dot { background: #10b981; }
+    .tool-pill-miss .tool-dot { background: #ef4444; }
+    #toast { position: fixed; bottom: 20px; right: 20px; z-index: 50; background: #0f172a; color: #fff; padding: 10px 14px; border-radius: 12px; }
+    #sim-log { background: #020617; color: #e2e8f0; padding: 12px; border-radius: 12px; overflow: auto; }
+    #output-code { color: #6ee7b7; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <!-- Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+          <i data-lucide="network" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate">PCAP Rewrite &amp; Replay 控制台（Go）</h1>
+          <p class="text-xs text-slate-500 truncate">支援 tcpprep / tcprewrite（含 QinQ 兩段剝離）/ Go Checksum 後處理 / tcpreplay</p>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl" role="tablist">
+        <button type="button" data-tab="builder" class="tab-btn tab-active px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition flex items-center gap-1.5 whitespace-nowrap">
+          <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+          <span>參數設定</span>
+        </button>
+        <button type="button" data-tab="batch" class="tab-btn tab-inactive px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition flex items-center gap-1.5 whitespace-nowrap">
+          <i data-lucide="layers" class="w-4 h-4"></i>
+          <span>批次清單</span>
+          <span id="batch-count" class="ml-0.5 px-1.5 py-0.5 text-[10px] rounded-full bg-indigo-100 text-indigo-700 font-semibold">0</span>
+        </button>
+        <button type="button" data-tab="backend" class="tab-btn tab-inactive px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition flex items-center gap-1.5 whitespace-nowrap">
+          <i data-lucide="server" class="w-4 h-4"></i>
+          <span>Go 後端部署</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-6">
+    <!-- TAB 1: BUILDER -->
+    <section id="panel-builder" class="tab-panel space-y-5">
+      <!-- Live Backend Status Banner -->
+      <div id="backend-banner" class="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs sm:text-sm text-amber-900">
+        <div class="flex items-start gap-2.5 min-w-0">
+          <i data-lucide="info" class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
+          <p id="backend-banner-text">目前為獨立預覽模式（尚未偵測到 Go 後端）；可匯出 <code class="font-mono bg-amber-100 px-1 rounded">job.json</code> 交給 Go 執行檔，或透過 <code class="font-mono bg-amber-100 px-1 rounded">./pcap-console -web</code> 開啟以直接執行。</p>
+        </div>
+        <div id="tool-badges" class="flex flex-wrap items-center gap-1.5 shrink-0"></div>
+      </div>
+
+      <!-- Presets bar -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-semibold text-slate-500 uppercase tracking-wide">快速範本</span>
+          <button type="button" data-preset="arbor_tms" class="preset-btn px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 hover:border-indigo-400 transition">Arbor TMS/APS（QinQ 兩段）</button>
+          <button type="button" data-preset="ndr_poc" class="preset-btn px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:border-indigo-400 hover:text-indigo-700 transition">NDR 網段改寫 POC</button>
+          <button type="button" data-preset="bridge_split" class="preset-btn px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:border-indigo-400 hover:text-indigo-700 transition">雙向流量 Bridge 分流</button>
+          <button type="button" data-preset="vlan_strip" class="preset-btn px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:border-indigo-400 hover:text-indigo-700 transition">VLAN 剝離 + 改 MAC</button>
+          <button type="button" data-preset="replay_only" class="preset-btn px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:border-indigo-400 hover:text-indigo-700 transition">高流速重放</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <label class="cursor-pointer px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:bg-slate-100 transition flex items-center gap-1.5">
+            <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+            匯入 job.json
+            <input id="import-json" type="file" accept=".json,application/json" class="hidden" />
+          </label>
+          <button type="button" id="btn-reset" class="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition">重設</button>
+        </div>
+      </div>
+
+      <!-- Main Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <!-- Left Column: Forms -->
+        <div class="lg:col-span-7 space-y-4">
+          <!-- Card 1: Files & tcpprep -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold flex items-center justify-center">1</span>
+                <h2 class="text-sm sm:text-base font-semibold text-slate-900">檔案與分流（tcpprep）</h2>
+              </div>
+              <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <input id="use_tcpprep" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                啟用 tcpprep
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label for="input_pcap" class="block text-xs font-medium text-slate-600 mb-1">來源 PCAP 路徑（input_pcap）</label>
+                <input id="input_pcap" type="text" placeholder="original.pcap" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="output_pcap" class="block text-xs font-medium text-slate-600 mb-1">輸出 PCAP 路徑（output_pcap）</label>
+                <input id="output_pcap" type="text" placeholder="remove-vlan-twice.pcap" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+            </div>
+
+            <div id="tcpprep-fields" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 border-t border-slate-100">
+              <div>
+                <label for="tcpprep_mode" class="block text-xs font-medium text-slate-600 mb-1">分流模式（--auto）</label>
+                <select id="tcpprep_mode" class="cfg-input w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white">
+                  <option value="bridge">bridge（雙向橋接，推薦）</option>
+                  <option value="client">client（依客戶端分類）</option>
+                  <option value="router">router（路由器模式）</option>
+                  <option value="first">first（依首個封包方向）</option>
+                </select>
+              </div>
+              <div>
+                <label for="cache_file" class="block text-xs font-medium text-slate-600 mb-1">快取檔路徑（cache_file）</label>
+                <input id="cache_file" type="text" placeholder="samples/origin.cache" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: tcprewrite & Go post-processing -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+            <div class="flex items-center gap-2">
+              <span class="w-6 h-6 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold flex items-center justify-center">2</span>
+              <h2 class="text-sm sm:text-base font-semibold text-slate-900">封包改寫（tcprewrite &amp; Go Checksum 後處理）</h2>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label for="srcipmap" class="block text-xs font-medium text-slate-600 mb-1">來源 IP 映射（--srcipmap）</label>
+                <input id="srcipmap" type="text" placeholder="10.0.0.0/8:172.16.10.0/24" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="dstipmap" class="block text-xs font-medium text-slate-600 mb-1">目的 IP 映射（--dstipmap）</label>
+                <input id="dstipmap" type="text" placeholder="0.0.0.0/0:1.1.1.1/32" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                <p class="text-[11px] text-slate-400 mt-1">全部導向單一目標可用 <code class="font-mono">0.0.0.0/0:1.1.1.1/32</code></p>
+              </div>
+              <div>
+                <label for="enet_smac" class="block text-xs font-medium text-slate-600 mb-1">來源 MAC（--enet-smac）</label>
+                <input id="enet_smac" type="text" placeholder="00:50:56:bb:94:61" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                <p class="text-[11px] text-slate-400 mt-1">重放機網卡 MAC（可用 <code class="font-mono">ip link</code> 查詢）</p>
+              </div>
+              <div>
+                <label for="enet_dmac" class="block text-xs font-medium text-slate-600 mb-1">目的 MAC（--enet-dmac）</label>
+                <input id="enet_dmac" type="text" placeholder="00:50:56:bb:cd:49" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+                <p class="text-[11px] text-slate-400 mt-1">Gateway Router MAC（可用 <code class="font-mono">arp -an</code> 查詢）</p>
+              </div>
+              <div>
+                <label for="portmap" class="block text-xs font-medium text-slate-600 mb-1">Port 映射（--portmap）</label>
+                <input id="portmap" type="text" placeholder="8443:443" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="pnat" class="block text-xs font-medium text-slate-600 mb-1">PNAT 雙向映射（--pnat，選填）</label>
+                <input id="pnat" type="text" placeholder="10.0.0.1/32:172.16.0.1/32" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="vlan_strip_passes" class="block text-xs font-medium text-slate-600 mb-1">VLAN 剝離層數（--enet-vlan=del）</label>
+                <select id="vlan_strip_passes" class="cfg-input w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white">
+                  <option value="0">0 層（不移除 VLAN）</option>
+                  <option value="1">1 層（單層 802.1Q，執行 1 次）</option>
+                  <option value="2">2 層 QinQ（雙層 802.1Q，兩段式剝離）</option>
+                </select>
+              </div>
+              <div>
+                <label for="dlt" class="block text-xs font-medium text-slate-600 mb-1">Data Link Type（--dlt）</label>
+                <select id="dlt" class="cfg-input w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white">
+                  <option value="">不強制轉換</option>
+                  <option value="enet">enet（Ethernet）</option>
+                  <option value="raw">raw（Raw IP）</option>
+                </select>
+              </div>
+              <div>
+                <label for="mtu_val" class="block text-xs font-medium text-slate-600 mb-1">MTU 長度（--mtu，選填，0=不指定）</label>
+                <input id="mtu_val" type="number" min="0" max="65535" placeholder="1500" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="scapy_post" class="block text-xs font-medium text-slate-600 mb-1">Go Checksum 後處理（零 Python 依賴）</label>
+                <select id="scapy_post" class="cfg-input w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white">
+                  <option value="none">不啟用</option>
+                  <option value="fix_frag_udp">修復分片 UDP Checksum（DNS 放大等）</option>
+                  <option value="zero_udp_csum">強制設為 Zero/NULL UDP Checksum（攻擊模擬）</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-5 pt-2 border-t border-slate-100">
+              <label class="inline-flex items-center gap-2 text-xs sm:text-sm text-slate-700 cursor-pointer select-none">
+                <input id="fixcsum" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                自動重算 Checksum（<code class="font-mono text-xs">--fixcsum</code>）
+              </label>
+              <label class="inline-flex items-center gap-2 text-xs sm:text-sm text-slate-700 cursor-pointer select-none">
+                <input id="mtu_trunc" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                截斷超過 MTU 封包（<code class="font-mono text-xs">--mtu-trunc</code>）
+              </label>
+            </div>
+          </div>
+
+          <!-- Card 3: tcpreplay -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-emerald-50 text-emerald-600 text-xs font-bold flex items-center justify-center">3</span>
+                <h2 class="text-sm sm:text-base font-semibold text-slate-900">流量重放（tcpreplay）</h2>
+              </div>
+              <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <input id="replay_enabled" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                啟用重放
+              </label>
+            </div>
+
+            <div id="replay-fields" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label for="replay_interface" class="block text-xs font-medium text-slate-600 mb-1">輸出網卡介面（--intf1 / -i）</label>
+                <input id="replay_interface" type="text" placeholder="eth1" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="replay_loop" class="block text-xs font-medium text-slate-600 mb-1">迴圈次數（--loop / -l，0 為無限）</label>
+                <input id="replay_loop" type="number" min="0" value="100" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white" />
+              </div>
+              <div>
+                <label for="speed_mode" class="block text-xs font-medium text-slate-600 mb-1">速率控制模式</label>
+                <select id="speed_mode" class="cfg-input w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white">
+                  <option value="original">依原始封包時間戳</option>
+                  <option value="mbps">指定頻寬（--mbps）</option>
+                  <option value="pps">指定每秒封包數（--pps）</option>
+                  <option value="multiplier">原始速度倍率（--multiplier）</option>
+                  <option value="topspeed">最高速（--topspeed）</option>
+                </select>
+              </div>
+              <div id="speed-value-wrap">
+                <label for="speed_value" class="block text-xs font-medium text-slate-600 mb-1">速率數值</label>
+                <input id="speed_value" type="number" min="0.1" step="any" value="50" class="cfg-input w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Live Output -->
+        <div class="lg:col-span-5 space-y-4 lg:sticky lg:top-20">
+          <!-- Validation Panel -->
+          <div id="validation-box" class="rounded-2xl border p-3.5 text-xs space-y-1.5"></div>
+
+          <!-- Output Card -->
+          <div class="bg-slate-900 text-slate-100 rounded-2xl shadow-lg overflow-hidden border border-slate-800">
+            <div class="flex items-center justify-between px-4 border-b border-slate-800 bg-slate-950/60 overflow-x-auto">
+              <div class="flex items-center gap-3.5 text-xs whitespace-nowrap">
+                <button type="button" data-subtab="cli" class="subtab-btn py-3 subtab-active transition">Shell 指令</button>
+                <button type="button" data-subtab="json" class="subtab-btn py-3 subtab-inactive transition">job.json</button>
+                <button type="button" data-subtab="verify" class="subtab-btn py-3 subtab-inactive transition">tshark 驗證</button>
+                <button type="button" data-subtab="scapy" class="subtab-btn py-3 subtab-inactive transition">Go 後處理</button>
+              </div>
+              <button type="button" id="btn-copy-active" class="text-xs text-slate-300 hover:text-white flex items-center gap-1 py-1 px-2 rounded-md hover:bg-slate-800 transition shrink-0 ml-2">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                複製
+              </button>
+            </div>
+
+            <div class="p-4 max-h-[380px] overflow-auto">
+              <pre id="output-code" class="text-xs leading-relaxed font-mono whitespace-pre-wrap break-all text-emerald-300"></pre>
+            </div>
+
+            <div class="px-4 py-3 bg-slate-950/70 border-t border-slate-800 space-y-2.5">
+              <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+                <input id="dry_run" type="checkbox" checked class="w-4 h-4 rounded border-slate-600 bg-slate-800 text-amber-500 focus:ring-amber-500" />
+                <span>Dry-Run 預覽模式（<code class="font-mono text-amber-300">dry_run: true</code>，取消勾選才會真實寫檔／重放）</span>
+              </label>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" id="btn-download-json" class="flex-1 min-w-[110px] px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                  下載 job.json
+                </button>
+                <button type="button" id="btn-add-batch" class="flex-1 min-w-[110px] px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  加入批次清單
+                </button>
+                <button type="button" id="btn-simulate" class="w-full px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="play" class="w-3.5 h-3.5"></i>
+                  模擬執行流程預覽
+                </button>
+                <button type="button" id="btn-run-api" disabled title="需透過 ./pcap-console -web 開啟後啟用" class="flex-1 min-w-[120px] px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="rocket" class="w-3.5 h-3.5"></i>
+                  <span id="btn-run-api-label">後端執行（Dry-Run）</span>
+                </button>
+                <button type="button" id="btn-stop-api" disabled title="停止執行中的背景任務" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="square" class="w-3.5 h-3.5"></i>
+                  中止
+                </button>
+                <button type="button" id="btn-verify-api" disabled title="需透過 ./pcap-console -web 開啟後啟用" class="w-full px-3 py-2 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-sky-500/40 text-sky-200 text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                  <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
+                  後端驗證 PCAP（/api/verify）
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Simulated / Live Log Drawer -->
+          <div id="sim-drawer" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span id="sim-drawer-title" class="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <i data-lucide="terminal" class="w-4 h-4 text-emerald-600"></i>
+                流程模擬紀錄（非實際封包發送）
+              </span>
+              <button type="button" id="btn-close-sim" class="text-xs text-slate-500 hover:text-slate-800">關閉</button>
+            </div>
+            <div id="sim-log" class="bg-slate-950 text-slate-200 rounded-xl p-3 font-mono text-[11px] leading-relaxed space-y-1 max-h-60 overflow-auto"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: BATCH -->
+    <section id="panel-batch" class="tab-panel hidden space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-slate-900">批次任務清單</h2>
+          <p class="text-xs text-slate-500 mt-0.5">在「參數設定」中將多組 PCAP 設定加入此清單，可透過 Go 後端直接執行，或匯出成批次 JSON／Shell 腳本。</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" id="btn-run-batch-api" disabled title="需透過 ./pcap-console -web 開啟後啟用" class="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="play-circle" class="w-4 h-4"></i>
+            後端執行全部（/api/run-batch）
+          </button>
+          <button type="button" id="btn-export-batch-json" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="file-json" class="w-4 h-4"></i>
+            下載 batch_jobs.json
+          </button>
+          <button type="button" id="btn-export-batch-sh" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="file-code" class="w-4 h-4"></i>
+            下載 run_batch.sh
+          </button>
+          <button type="button" id="btn-clear-batch" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-xs font-medium transition">清空清單</button>
+        </div>
+      </div>
+
+      <div id="batch-list" class="space-y-3"></div>
+    </section>
+
+    <!-- TAB 3: BACKEND DEPLOY (GO) -->
+    <section id="panel-backend" class="tab-panel hidden space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-base font-semibold text-slate-900">Go 分層專案架構（對齊 mib-analytics 結構、零第三方套件）</h2>
+            <p class="text-xs text-slate-500 mt-1">完整原始碼為標準 Go 專案結構，內建單元測試、背景重放中斷（<code class="font-mono bg-slate-100 px-1 rounded">context.WithCancel</code>）、批次執行與 <code class="font-mono bg-slate-100 px-1 rounded">capinfos/tshark</code> 驗證 API。</p>
+          </div>
+          <button type="button" id="btn-copy-server" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+            複製專案結構與指令
+          </button>
+        </div>
+
+        <div class="bg-slate-950 text-slate-100 rounded-xl p-4 overflow-auto max-h-[420px]">
+          <pre id="server-code" class="text-xs font-mono leading-relaxed text-sky-200"># 專案目錄結構
+pcap-console-go/
+├── cmd/
+│   └── pcap-console/
+│       └── main.go              # CLI / -web 雙模式入口（flag.NewFlagSet）
+├── internal/
+│   ├── schema/
+│   │   ├── payload.go           # JobPayload / BatchPayload / VerifyRequest / TaskStatus 與驗證
+│   │   └── payload_test.go      # Schema 驗證單元測試
+│   ├── runner/
+│   │   ├── pipeline.go          # tcpprep / tcprewrite (QinQ 2-Pass) / 純 Go UDP Checksum / tcpreplay / verify
+│   │   └── pipeline_test.go     # 指令組裝與純 Go PCAP Checksum 修復單元測試
+│   └── webui/
+│       ├── server.go            # 純 net/http 伺服器、本機 Host/Origin 防護與上限控管
+│       └── server_test.go       # HTTP API 單元測試
+├── webui_embed.go               # //go:embed tcprewrite_web_ui.html
+├── tcprewrite_web_ui.html       # 內嵌單一前端（含離線 fallback CSS）
+├── go.mod                       # module pcap-console (go 1.22，零外部套件)
+└── README.md
+
+# 編譯單一靜態執行檔與執行測試
+go test -race ./...
+CGO_ENABLED=0 go build -o pcap-console ./cmd/pcap-console
+
+# 1. Web 控制台模式（支援背景重放與 /api/stop 中斷）
+./pcap-console -web -addr 127.0.0.1:8000
+
+# 2. CLI 無頭模式（單筆或批次排程）
+./pcap-console -config job.json -dry-run=true
+sudo ./pcap-console -config job.json -dry-run=false</pre>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+            <p class="font-semibold text-slate-800">內建 HTTP API 端點</p>
+            <ul class="space-y-1 font-mono text-[11px] text-slate-700">
+              <li><span class="text-emerald-700 font-semibold">GET</span>  /api/health — 檢查 tcpprep/tcprewrite/tcpreplay/tshark/capinfos 就緒狀態</li>
+              <li><span class="text-indigo-700 font-semibold">POST</span> /api/run — 執行單筆任務（預設 dry_run=true；支援 async 與 loop=0 背景執行）</li>
+              <li><span class="text-indigo-700 font-semibold">POST</span> /api/run-batch — 循序執行多筆批次任務（上限 100 筆，格式為 BatchPayload）</li>
+              <li><span class="text-emerald-700 font-semibold">GET</span>  /api/status — 查詢目前背景任務狀態與即時執行紀錄</li>
+              <li><span class="text-rose-700 font-semibold">POST</span> /api/stop — 透過 context.Cancel 中止進行中的重放</li>
+              <li><span class="text-indigo-700 font-semibold">POST</span> /api/verify — 後端直接執行 capinfos -M 與 tshark Checksum 檢查</li>
+            </ul>
+          </div>
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+            <p class="font-semibold text-slate-800">安全防護與環境需求</p>
+            <ul class="space-y-1.5 text-slate-600 leading-relaxed">
+              <li>• 內建資源上限：<code class="font-mono">maxBodyBytes = 2 MiB</code>、<code class="font-mono">maxBatchItems = 100</code>、<code class="font-mono">maxLogLines = 2000</code>。</li>
+              <li>• 本機保護：檢查 loopback <code class="font-mono">Host</code>、<code class="font-mono">Origin</code>、<code class="font-mono">Sec-Fetch-Site</code> 與 <code class="font-mono">Content-Type: application/json</code>。</li>
+              <li>• 系統套件：<code class="font-mono">sudo apt install -y tcpreplay tshark</code>（不需要 Python 或 Scapy）。</li>
+              <li>• 權限建議：內網限定 <code class="font-mono">127.0.0.1</code> 監聽；重放時使用 <code class="font-mono">sudo</code> 或為 <code class="font-mono">tcpreplay</code> 設定 <code class="font-mono">CAP_NET_RAW</code>。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg flex items-center gap-2">
+    <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+    <span id="toast-msg"></span>
+  </div>
+
+  <script>
+    const MAX_BATCH_ITEMS = 100;
+    const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+    const VALID_TCPPREP_MODES = new Set(['bridge', 'client', 'router', 'first']);
+    const VALID_DLTS = new Set(['', 'enet', 'raw', 'hdlc', 'jnpr_eth', 'jnpr_ether', 'pppserial', 'user']);
+    const VALID_POST_MODES = new Set(['none', 'fix_frag_udp', 'zero_udp_csum']);
+    const VALID_SPEED_MODES = new Set(['original', 'mbps', 'pps', 'multiplier', 'topspeed']);
+
+    function createEmptyState() {
+      return {
+        input_pcap: '',
+        output_pcap: '',
+        cache_file: '',
+        use_tcpprep: false,
+        tcpprep_mode: 'bridge',
+        dry_run: true,
+        async: false,
+        rewrite: {
+          dlt: '',
+          srcipmap: '',
+          dstipmap: '',
+          pnat: '',
+          enet_smac: '',
+          enet_dmac: '',
+          portmap: '',
+          mtu: 0,
+          mtu_trunc: false,
+          vlan_strip_passes: 0,
+          fixcsum: true,
+          scapy_post: 'none'
+        },
+        replay: {
+          enabled: false,
+          interface: '',
+          speed_mode: 'original',
+          speed_value: 50,
+          loop: 1
+        }
+      };
+    }
+
+    const PRESETS = {
+      arbor_tms: {
+        input_pcap: 'original.pcap',
+        output_pcap: 'remove-vlan-twice.pcap',
+        cache_file: '',
+        use_tcpprep: false,
+        tcpprep_mode: 'bridge',
+        dry_run: true,
+        async: false,
+        rewrite: {
+          dlt: '',
+          srcipmap: '',
+          dstipmap: '0.0.0.0/0:1.1.1.1/32',
+          pnat: '',
+          enet_smac: '00:50:56:bb:94:61',
+          enet_dmac: '00:50:56:bb:cd:49',
+          portmap: '',
+          mtu: 0,
+          mtu_trunc: false,
+          vlan_strip_passes: 2,
+          fixcsum: true,
+          scapy_post: 'none'
+        },
+        replay: {
+          enabled: true,
+          interface: 'eth1',
+          speed_mode: 'original',
+          speed_value: 50,
+          loop: 100
+        }
+      },
+      ndr_poc: {
+        input_pcap: 'samples/origin.pcap',
+        output_pcap: 'samples/ndr_rewritten.pcap',
+        cache_file: 'samples/origin.cache',
+        use_tcpprep: true,
+        tcpprep_mode: 'bridge',
+        dry_run: true,
+        async: false,
+        rewrite: {
+          dlt: 'enet',
+          srcipmap: '10.0.0.0/8:172.16.10.0/24',
+          dstipmap: '192.168.1.0/24:172.16.20.0/24',
+          pnat: '',
+          enet_smac: '00:11:22:33:44:55',
+          enet_dmac: '66:77:88:99:aa:bb',
+          portmap: '8443:443',
+          mtu: 0,
+          mtu_trunc: false,
+          vlan_strip_passes: 1,
+          fixcsum: true,
+          scapy_post: 'none'
+        },
+        replay: {
+          enabled: true,
+          interface: 'eth0',
+          speed_mode: 'mbps',
+          speed_value: 50,
+          loop: 1
+        }
+      },
+      bridge_split: {
+        input_pcap: 'samples/bidir.pcap',
+        output_pcap: 'samples/bidir_split.pcap',
+        cache_file: 'samples/bidir.cache',
+        use_tcpprep: true,
+        tcpprep_mode: 'bridge',
+        dry_run: true,
+        async: false,
+        rewrite: {
+          dlt: '',
+          srcipmap: '10.10.0.0/16:10.200.0.0/16',
+          dstipmap: '10.20.0.0/16:10.201.0.0/16',
+          pnat: '',
+          enet_smac: '',
+          enet_dmac: '',
+          portmap: '',
+          mtu: 0,
+          mtu_trunc: false,
+          vlan_strip_passes: 0,
+          fixcsum: true,
+          scapy_post: 'none'
+        },
+        replay: {
+          enabled: false,
+          interface: 'eth0',
+          speed_mode: 'mbps',
+          speed_value: 20,
+          loop: 1
+        }
+      },
+      vlan_strip: {
+        input_pcap: 'samples/trunk_vlan.pcap',
+        output_pcap: 'samples/untagged_clean.pcap',
+        cache_file: '',
+        use_tcpprep: false,
+        tcpprep_mode: 'bridge',
+        dry_run: true,
+        async: false,
+        rewrite: {
+          dlt: 'enet',
+          srcipmap: '',
+          dstipmap: '',
+          pnat: '',
+          enet_smac: 'aa:bb:cc:00:00:01',
+          enet_dmac: 'aa:bb:cc:00:00:02',
+          portmap: '',
+          mtu: 1500,
+          mtu_trunc: true,
+          vlan_strip_passes: 1,
+          fixcsum: true,
+          scapy_post: 'none'
+        },
+        replay: {
+          enabled: false,
+          interface: 'eth0',
+          speed_mode: 'original',
+          speed_value: 1,
+          loop: 1
+        }
+      },
+      replay_only: {
+        input_pcap: 'samples/ndr_rewritten.pcap',
+        output_pcap: 'samples/ndr_ready.pcap',
+        cache_file: '',
+        use_tcpprep: false,
+        tcpprep_mode: 'bridge',
+        dry_run: true,
+        async: false,
+        rewrite: {
+          dlt: '',
+          srcipmap: '',
+          dstipmap: '',
+          pnat: '',
+          enet_smac: '',
+          enet_dmac: '',
+          portmap: '',
+          mtu: 0,
+          mtu_trunc: false,
+          vlan_strip_passes: 0,
+          fixcsum: true,
+          scapy_post: 'none'
+        },
+        replay: {
+          enabled: true,
+          interface: 'ens33',
+          speed_mode: 'topspeed',
+          speed_value: 100,
+          loop: 5
+        }
+      }
+    };
+
+    function isPlainObject(v) {
+      return v !== null && typeof v === 'object' && !Array.isArray(v);
+    }
+
+    function normalizeJobState(raw) {
+      const base = createEmptyState();
+      if (!isPlainObject(raw)) return base;
+
+      base.input_pcap = typeof raw.input_pcap === 'string' ? raw.input_pcap.trim() : '';
+      base.output_pcap = typeof raw.output_pcap === 'string' ? raw.output_pcap.trim() : '';
+      base.cache_file = typeof raw.cache_file === 'string' ? raw.cache_file.trim() : '';
+      base.use_tcpprep = Boolean(raw.use_tcpprep);
+      base.tcpprep_mode = typeof raw.tcpprep_mode === 'string' && raw.tcpprep_mode.trim() ? raw.tcpprep_mode.trim() : 'bridge';
+      base.dry_run = raw.dry_run !== false;
+      base.async = Boolean(raw.async);
+
+      const rw = isPlainObject(raw.rewrite) ? raw.rewrite : {};
+      base.rewrite.dlt = typeof rw.dlt === 'string' ? rw.dlt.trim() : '';
+      base.rewrite.srcipmap = typeof rw.srcipmap === 'string' ? rw.srcipmap.trim() : '';
+      base.rewrite.dstipmap = typeof rw.dstipmap === 'string' ? rw.dstipmap.trim() : '';
+      base.rewrite.pnat = typeof rw.pnat === 'string' ? rw.pnat.trim() : '';
+      base.rewrite.enet_smac = typeof rw.enet_smac === 'string' ? rw.enet_smac.trim() : '';
+      base.rewrite.enet_dmac = typeof rw.enet_dmac === 'string' ? rw.enet_dmac.trim() : '';
+      base.rewrite.portmap = typeof rw.portmap === 'string' ? rw.portmap.trim() : '';
+
+      if (typeof rw.mtu === 'number' && Number.isFinite(rw.mtu)) {
+        base.rewrite.mtu = Math.trunc(rw.mtu);
+      } else if (typeof rw.mtu === 'string' && rw.mtu.trim() !== '' && Number.isFinite(Number(rw.mtu))) {
+        base.rewrite.mtu = Math.trunc(Number(rw.mtu));
+      }
+      if (typeof rw.mtu_trunc === 'boolean') {
+        base.rewrite.mtu_trunc = rw.mtu_trunc;
+      } else if (typeof rw.mtu_trunc === 'number' && Number.isFinite(rw.mtu_trunc) && rw.mtu_trunc > 0) {
+        if (!base.rewrite.mtu) base.rewrite.mtu = Math.trunc(rw.mtu_trunc);
+        base.rewrite.mtu_trunc = true;
+      } else if (typeof rw.mtu_trunc === 'string' && rw.mtu_trunc.trim() !== '') {
+        const legacyMtu = Number(rw.mtu_trunc.trim());
+        if (Number.isFinite(legacyMtu) && legacyMtu > 0) {
+          if (!base.rewrite.mtu) base.rewrite.mtu = Math.trunc(legacyMtu);
+          base.rewrite.mtu_trunc = true;
+        }
+      }
+
+      if (rw.vlan_strip_passes !== undefined && rw.vlan_strip_passes !== null && rw.vlan_strip_passes !== '') {
+        const p = Number(rw.vlan_strip_passes);
+        base.rewrite.vlan_strip_passes = Number.isFinite(p) ? Math.trunc(p) : 0;
+        if (base.rewrite.vlan_strip_passes === 0 && rw.vlan_del) {
+          base.rewrite.vlan_strip_passes = 1;
+        }
+      } else if (rw.vlan_del) {
+        base.rewrite.vlan_strip_passes = 1;
+      }
+      base.rewrite.fixcsum = rw.fixcsum !== false;
+      base.rewrite.scapy_post = typeof rw.scapy_post === 'string' && rw.scapy_post.trim() ? rw.scapy_post.trim() : 'none';
+
+      const rp = isPlainObject(raw.replay) ? raw.replay : {};
+      base.replay.enabled = Boolean(rp.enabled);
+      base.replay.interface = typeof rp.interface === 'string' ? rp.interface.trim() : '';
+      base.replay.speed_mode = typeof rp.speed_mode === 'string' && rp.speed_mode.trim() ? rp.speed_mode.trim() : 'original';
+      const sv = Number(rp.speed_value);
+      base.replay.speed_value = Number.isFinite(sv) ? sv : 50;
+      if (rp.loop !== undefined && rp.loop !== null && rp.loop !== '') {
+        const lp = Number(rp.loop);
+        base.replay.loop = Number.isFinite(lp) ? Math.trunc(lp) : 1;
+      } else {
+        base.replay.loop = 1;
+      }
+      return base;
+    }
+
+    let state = structuredClone(PRESETS.arbor_tms);
+    let activeSubTab = 'cli';
+    let batchJobs = [];
+    let toastTimer = null;
+    let simTimers = [];
+    let statusPollTimer = null;
+    let backendConnected = false;
+
+    try {
+      const saved = localStorage.getItem('pcap_batch_jobs_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          batchJobs = parsed.filter(isPlainObject).map(normalizeJobState);
+        }
+      }
+    } catch (_) {}
+
+    function saveBatch() {
+      try {
+        localStorage.setItem('pcap_batch_jobs_v1', JSON.stringify(batchJobs));
+      } catch (_) {
+        showToast('瀏覽器儲存空間不足，無法保存批次清單至 localStorage');
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      }[ch]));
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      document.getElementById('toast-msg').textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2800);
+    }
+
+    function clearSimTimers() {
+      simTimers.forEach(id => clearTimeout(id));
+      simTimers = [];
+    }
+
+    function stopStatusPolling() {
+      if (statusPollTimer) {
+        clearInterval(statusPollTimer);
+        statusPollTimer = null;
+      }
+    }
+
+    function appendLogLine(container, text, cls = 'text-slate-200') {
+      const div = document.createElement('div');
+      div.className = cls;
+      div.textContent = text;
+      container.appendChild(div);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function setDrawer(title, lines) {
+      const drawer = document.getElementById('sim-drawer');
+      const titleEl = document.getElementById('sim-drawer-title');
+      const logEl = document.getElementById('sim-log');
+      drawer.classList.remove('hidden');
+      titleEl.textContent = title;
+      logEl.replaceChildren();
+      (lines || []).forEach(item => {
+        if (typeof item === 'string') {
+          const cls = item.startsWith('[ERROR]') ? 'text-rose-400'
+            : item.startsWith('[WARN]') ? 'text-amber-300'
+            : item.startsWith('$ ') ? 'text-emerald-300'
+            : 'text-slate-300';
+          appendLogLine(logEl, item, cls);
+        } else {
+          appendLogLine(logEl, item.text, item.cls);
+        }
+      });
+    }
+
+    function copyText(text, label = '已複製到剪貼簿') {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(label)).catch(() => fallbackCopy(text, label));
+      } else {
+        fallbackCopy(text, label);
+      }
+    }
+
+    function fallbackCopy(text, label) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(label);
+      } catch (_) {
+        showToast('複製失敗，請手動選取複製');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function downloadFile(filename, content, mime = 'application/json') {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`已下載 ${filename}`);
+    }
+
+    function shellQuote(v) {
+      if (v === '' || v === null || v === undefined) return "''";
+      const s = String(v);
+      if (/^[a-zA-Z0-9_./:=,][a-zA-Z0-9_./:=,\-]*$/.test(s)) return s;
+      return `'${s.replace(/'/g, "'\\''")}'`;
+    }
+
+    function deriveWithSuffix(outputPath, suffix) {
+      const p = outputPath || 'rewritten.pcap';
+      const slashIdx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+      const base = slashIdx >= 0 ? p.slice(slashIdx + 1) : p;
+      const dotIdx = base.lastIndexOf('.');
+      if (dotIdx > 0) {
+        return `${p.slice(0, slashIdx + 1 + dotIdx)}${suffix}${base.slice(dotIdx)}`;
+      }
+      return `${p}${suffix}.pcap`;
+    }
+
+    function deriveIntermediatePcap(outputPath) {
+      return deriveWithSuffix(outputPath, '_vlan_pass1');
+    }
+
+    function derivePostOutputPcap(outputPath, mode) {
+      const suffix = mode === 'zero_udp_csum' ? '_zero_csum' : '_csum_fixed';
+      return deriveWithSuffix(outputPath, suffix);
+    }
+
+    function normalizePathForCompare(p) {
+      if (!p) return '';
+      const cleaned = p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '');
+      return cleaned.replace(/\/$/, '');
+    }
+
+    function readFormIntoState() {
+      const vlanRaw = document.getElementById('vlan_strip_passes').value;
+      const vlanPasses = vlanRaw === '' ? 0 : parseInt(vlanRaw, 10);
+      const mtuRaw = document.getElementById('mtu_val').value.trim();
+      const mtuVal = mtuRaw === '' ? 0 : parseInt(mtuRaw, 10);
+      const loopRaw = document.getElementById('replay_loop').value.trim();
+      const loopVal = loopRaw === '' ? 1 : parseInt(loopRaw, 10);
+      const svRaw = document.getElementById('speed_value').value.trim();
+      const svVal = svRaw === '' ? 0 : Number(svRaw);
+
+      state = {
+        input_pcap: document.getElementById('input_pcap').value.trim(),
+        output_pcap: document.getElementById('output_pcap').value.trim(),
+        cache_file: document.getElementById('cache_file').value.trim(),
+        use_tcpprep: document.getElementById('use_tcpprep').checked,
+        tcpprep_mode: document.getElementById('tcpprep_mode').value,
+        dry_run: document.getElementById('dry_run').checked,
+        async: Boolean(state.async),
+        rewrite: {
+          dlt: document.getElementById('dlt').value,
+          srcipmap: document.getElementById('srcipmap').value.trim(),
+          dstipmap: document.getElementById('dstipmap').value.trim(),
+          pnat: document.getElementById('pnat').value.trim(),
+          enet_smac: document.getElementById('enet_smac').value.trim(),
+          enet_dmac: document.getElementById('enet_dmac').value.trim(),
+          portmap: document.getElementById('portmap').value.trim(),
+          mtu: Number.isNaN(mtuVal) ? 0 : mtuVal,
+          mtu_trunc: document.getElementById('mtu_trunc').checked,
+          vlan_strip_passes: Number.isNaN(vlanPasses) ? 0 : vlanPasses,
+          fixcsum: document.getElementById('fixcsum').checked,
+          scapy_post: document.getElementById('scapy_post').value
+        },
+        replay: {
+          enabled: document.getElementById('replay_enabled').checked,
+          interface: document.getElementById('replay_interface').value.trim(),
+          speed_mode: document.getElementById('speed_mode').value,
+          speed_value: Number.isFinite(svVal) ? svVal : 0,
+          loop: Number.isNaN(loopVal) ? 1 : loopVal
+        }
+      };
+    }
+
+    function writeStateToForm() {
+      state = normalizeJobState(state);
+      document.getElementById('input_pcap').value = state.input_pcap;
+      document.getElementById('output_pcap').value = state.output_pcap;
+      document.getElementById('cache_file').value = state.cache_file;
+      document.getElementById('use_tcpprep').checked = state.use_tcpprep;
+      document.getElementById('tcpprep_mode').value = VALID_TCPPREP_MODES.has(state.tcpprep_mode) ? state.tcpprep_mode : 'bridge';
+      document.getElementById('dry_run').checked = state.dry_run !== false;
+
+      const rw = state.rewrite;
+      document.getElementById('dlt').value = VALID_DLTS.has(rw.dlt) ? rw.dlt : '';
+      document.getElementById('srcipmap').value = rw.srcipmap;
+      document.getElementById('dstipmap').value = rw.dstipmap;
+      document.getElementById('pnat').value = rw.pnat;
+      document.getElementById('enet_smac').value = rw.enet_smac;
+      document.getElementById('enet_dmac').value = rw.enet_dmac;
+      document.getElementById('portmap').value = rw.portmap;
+      document.getElementById('mtu_val').value = rw.mtu > 0 ? String(rw.mtu) : '';
+      document.getElementById('mtu_trunc').checked = Boolean(rw.mtu_trunc);
+      document.getElementById('vlan_strip_passes').value = String(rw.vlan_strip_passes);
+      document.getElementById('fixcsum').checked = rw.fixcsum !== false;
+      document.getElementById('scapy_post').value = VALID_POST_MODES.has(rw.scapy_post) ? rw.scapy_post : 'none';
+
+      const rp = state.replay;
+      document.getElementById('replay_enabled').checked = rp.enabled;
+      document.getElementById('replay_interface').value = rp.interface;
+      document.getElementById('speed_mode').value = VALID_SPEED_MODES.has(rp.speed_mode) ? rp.speed_mode : 'original';
+      document.getElementById('speed_value').value = String(rp.speed_value);
+      document.getElementById('replay_loop').value = String(rp.loop);
+      syncConditionalFields();
+    }
+
+    function syncConditionalFields() {
+      const prepFields = document.getElementById('tcpprep-fields');
+      const usePrep = document.getElementById('use_tcpprep').checked;
+      prepFields.classList.toggle('opacity-40', !usePrep);
+      prepFields.classList.toggle('pointer-events-none', !usePrep);
+
+      const rpFields = document.getElementById('replay-fields');
+      const useRp = document.getElementById('replay_enabled').checked;
+      rpFields.classList.toggle('opacity-40', !useRp);
+      rpFields.classList.toggle('pointer-events-none', !useRp);
+
+      const mode = document.getElementById('speed_mode').value;
+      const showVal = mode === 'mbps' || mode === 'pps' || mode === 'multiplier';
+      document.getElementById('speed-value-wrap').classList.toggle('hidden', !showVal);
+
+      const dryRun = document.getElementById('dry_run').checked;
+      const runBtn = document.getElementById('btn-run-api');
+      const runLabel = document.getElementById('btn-run-api-label');
+      if (dryRun) {
+        runLabel.textContent = '後端執行（Dry-Run）';
+        runBtn.classList.remove('bg-rose-600', 'hover:bg-rose-500');
+        runBtn.classList.add('bg-amber-600', 'hover:bg-amber-500');
+      } else {
+        runLabel.textContent = '後端實跑（Live！）';
+        runBtn.classList.remove('bg-amber-600', 'hover:bg-amber-500');
+        runBtn.classList.add('bg-rose-600', 'hover:bg-rose-500');
+      }
+    }
+
+    function validate(cfg) {
+      const errors = [];
+      const warnings = [];
+      const macRe = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}(,([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})?$/;
+      const rw = cfg.rewrite || {};
+      const rp = cfg.replay || {};
+      const passes = rw.vlan_strip_passes ?? (rw.vlan_del ? 1 : 0);
+
+      if (!cfg.input_pcap) errors.push('請輸入 input_pcap 來源檔案路徑。');
+      if (!cfg.output_pcap) errors.push('請輸入 output_pcap 輸出檔案路徑。');
+      if (cfg.input_pcap && cfg.output_pcap && normalizePathForCompare(cfg.input_pcap) === normalizePathForCompare(cfg.output_pcap)) {
+        errors.push('output_pcap 不可與 input_pcap 相同，避免覆蓋原始 PCAP。');
+      }
+      if (!VALID_TCPPREP_MODES.has(cfg.tcpprep_mode || 'bridge')) {
+        errors.push(`不支援的 tcpprep_mode：${cfg.tcpprep_mode}`);
+      }
+      if (cfg.use_tcpprep) {
+        if (!cfg.cache_file) {
+          errors.push('已啟用 tcpprep，但尚未指定 cache_file 路徑。');
+        } else {
+          const c = normalizePathForCompare(cfg.cache_file);
+          if (c === normalizePathForCompare(cfg.input_pcap) || c === normalizePathForCompare(cfg.output_pcap)) {
+            errors.push('cache_file 不可與 input_pcap 或 output_pcap 相同。');
+          }
+        }
+      }
+      if (!VALID_DLTS.has(rw.dlt || '')) {
+        errors.push(`不支援的 dlt：${rw.dlt}`);
+      }
+      if (rw.pnat && (rw.srcipmap || rw.dstipmap)) {
+        errors.push('pnat 不可與 srcipmap 或 dstipmap 同時使用（tcprewrite 限制）。');
+      }
+      if (rw.mtu < 0 || rw.mtu > 65535) {
+        errors.push(`mtu 必須介於 0 到 65535 之間（目前為 ${rw.mtu}）。`);
+      }
+      if (passes < 0 || passes > 2) {
+        errors.push(`vlan_strip_passes 必須介於 0 到 2 之間（目前為 ${passes}）。`);
+      }
+      if (!VALID_POST_MODES.has(rw.scapy_post || 'none')) {
+        errors.push(`不支援的後處理模式：${rw.scapy_post}`);
+      }
+      if (rw.scapy_post === 'fix_frag_udp' || rw.scapy_post === 'zero_udp_csum') {
+        const postOut = normalizePathForCompare(derivePostOutputPcap(cfg.output_pcap, rw.scapy_post));
+        if (cfg.input_pcap && postOut === normalizePathForCompare(cfg.input_pcap)) {
+          errors.push('UDP 後處理輸出檔名不可與 input_pcap 撞名。');
+        }
+      }
+      if (rw.enet_smac && !macRe.test(rw.enet_smac)) {
+        warnings.push('來源 MAC 格式看起來不太正確（範例：00:50:56:bb:94:61）。');
+      }
+      if (rw.enet_dmac && !macRe.test(rw.enet_dmac)) {
+        warnings.push('目的 MAC 格式看起來不太正確（範例：00:50:56:bb:cd:49）。');
+      }
+      if (!rw.fixcsum && rw.scapy_post !== 'zero_udp_csum') {
+        warnings.push('已關閉 --fixcsum：改寫 IP/Port 後若未重算校驗和，接收端或防護設備可能會丟棄封包。');
+      }
+      if (rw.fixcsum && rw.scapy_post === 'zero_udp_csum') {
+        warnings.push('已啟用 Zero/NULL UDP Checksum 模擬：後續將由 Go 後處理強制寫回 0x0000。');
+      }
+      if (rp.loop < 0) {
+        errors.push(`replay.loop 不可小於 0（0 代表無限迴圈重放，目前為 ${rp.loop}）。`);
+      }
+      if (!VALID_SPEED_MODES.has(rp.speed_mode || 'original')) {
+        errors.push(`不支援的 speed_mode：${rp.speed_mode}`);
+      }
+      if (rp.enabled) {
+        if (!rp.interface) {
+          errors.push('已啟用 tcpreplay，但尚未指定輸出網卡介面（--intf1）。');
+        }
+        if ((rp.speed_mode === 'mbps' || rp.speed_mode === 'multiplier') && !(rp.speed_value > 0)) {
+          errors.push(`speed_mode=${rp.speed_mode} 時，speed_value 必須大於 0。`);
+        }
+        if (rp.speed_mode === 'pps' && !(rp.speed_value >= 1)) {
+          errors.push('speed_mode=pps 時，speed_value 必須大於或等於 1。');
+        }
+      }
+      if (rw.dlt === 'raw') {
+        warnings.push('提示：部分舊版 tcprewrite 輸出外掛可能不支援 --dlt=raw，建議先以 tcprewrite --help 確認；L3 模式下 MAC/VLAN 參數不生效。');
+      }
+      if (rw.dstipmap && passes === 0) {
+        warnings.push('提醒：若原始 PCAP 含有 802.1Q VLAN Tag，tcprewrite 可能無法正確套用 --dstipmap，請先確認是否需要剝離 1 層或 2 層 VLAN。');
+      }
+      if (cfg.dry_run === false) {
+        warnings.push('目前為實跑模式（dry_run=false）：按下「後端執行」將實際寫入檔案或發送封包。');
+      }
+      return { errors, warnings };
+    }
+
+    function buildCommandList(cfg) {
+      const cmds = [];
+      const rwCfg = cfg.rewrite || {};
+      const rpCfg = cfg.replay || {};
+      const passes = rwCfg.vlan_strip_passes ?? (rwCfg.vlan_del ? 1 : 0);
+
+      if (cfg.use_tcpprep && cfg.cache_file) {
+        cmds.push({
+          step: 'tcpprep（雙向分流）',
+          cmd: ['tcpprep', `--auto=${cfg.tcpprep_mode}`, '-i', cfg.input_pcap, '-o', cfg.cache_file]
+        });
+      }
+
+      let srcForFinal = cfg.input_pcap;
+      if (passes >= 2) {
+        const midFile = deriveIntermediatePcap(cfg.output_pcap);
+        // Pass 1 僅剝離外層 VLAN，避免雙向 tcpprep 模式下誤改 MAC 或重複計算 Checksum
+        const p1 = ['tcprewrite', '--enet-vlan=del', `--infile=${cfg.input_pcap}`, `--outfile=${midFile}`];
+        cmds.push({ step: 'tcprewrite Pass 1（僅剝離第一層外層 VLAN）', cmd: p1 });
+        srcForFinal = midFile;
+      }
+
+      const rw = ['tcprewrite'];
+      if (cfg.use_tcpprep && cfg.cache_file) rw.push('-c', cfg.cache_file);
+      if (rwCfg.dlt) rw.push(`--dlt=${rwCfg.dlt}`);
+      if (rwCfg.srcipmap) rw.push(`--srcipmap=${rwCfg.srcipmap}`);
+      if (rwCfg.dstipmap) rw.push(`--dstipmap=${rwCfg.dstipmap}`);
+      if (rwCfg.pnat) rw.push(`--pnat=${rwCfg.pnat}`);
+      if (rwCfg.enet_dmac) rw.push(`--enet-dmac=${rwCfg.enet_dmac}`);
+      if (rwCfg.enet_smac) rw.push(`--enet-smac=${rwCfg.enet_smac}`);
+      if (rwCfg.portmap) rw.push(`--portmap=${rwCfg.portmap}`);
+      if (passes >= 1) rw.push('--enet-vlan=del');
+      if (rwCfg.mtu > 0) rw.push(`--mtu=${rwCfg.mtu}`);
+      if (rwCfg.mtu_trunc) rw.push('--mtu-trunc');
+      if (rwCfg.fixcsum) rw.push('--fixcsum');
+      rw.push(`--infile=${srcForFinal}`, `--outfile=${cfg.output_pcap}`);
+      cmds.push({
+        step: passes >= 2 ? 'tcprewrite Pass 2（剝離第二層 VLAN 並改寫 IP/MAC）' : 'tcprewrite（封包改寫）',
+        cmd: rw
+      });
+
+      let replayTarget = cfg.output_pcap;
+      if (rwCfg.scapy_post && rwCfg.scapy_post !== 'none') {
+        replayTarget = derivePostOutputPcap(cfg.output_pcap, rwCfg.scapy_post);
+        cmds.push({
+          step: rwCfg.scapy_post === 'zero_udp_csum'
+            ? 'Go 後處理（將 UDP Checksum 設為 0x0000）'
+            : 'Go 後處理（修復分片 UDP Checksum）',
+          cmd: ['go', 'run', 'fix_udp_csum.go', '-mode', rwCfg.scapy_post, '-in', cfg.output_pcap, '-out', replayTarget]
+        });
+      }
+
+      if (rpCfg.enabled) {
+        const rp = ['sudo', 'tcpreplay', `--intf1=${rpCfg.interface || '<interface>'}`];
+        if (rpCfg.speed_mode === 'mbps' && rpCfg.speed_value > 0) rp.push(`--mbps=${rpCfg.speed_value}`);
+        else if (rpCfg.speed_mode === 'pps' && rpCfg.speed_value >= 1) rp.push(`--pps=${Math.round(rpCfg.speed_value)}`);
+        else if (rpCfg.speed_mode === 'multiplier' && rpCfg.speed_value > 0) rp.push(`--multiplier=${rpCfg.speed_value}`);
+        else if (rpCfg.speed_mode === 'topspeed') rp.push('--topspeed');
+        if (rpCfg.loop !== 1) rp.push(`--loop=${rpCfg.loop}`);
+        rp.push(replayTarget);
+        cmds.push({ step: 'tcpreplay（流量重放）', cmd: rp });
+      }
+      return cmds;
+    }
+
+    function sanitizeComment(s) {
+      return String(s ?? '').replace(/[\r\n]/g, ' ');
+    }
+
+    function buildGoPostScript(cfg) {
+      const inFile = cfg.output_pcap || 'rewritten.pcap';
+      const mode = cfg.rewrite.scapy_post === 'zero_udp_csum' ? 'zero_udp_csum' : 'fix_frag_udp';
+      const outFile = derivePostOutputPcap(inFile, mode);
+      return `// fix_udp_csum.go — 純 Go 標準函式庫（零 Scapy 依賴）
+// 用法: go run fix_udp_csum.go -mode ${sanitizeComment(mode)} -in ${sanitizeComment(inFile)} -out ${sanitizeComment(outFile)}
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const maxPktBytes = 1 << 20
+
+type flowKey struct {
+	src, dst [4]byte
+	id, sp, dp uint16
+}
+
+func firstCSV(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, ','); i >= 0 { return strings.TrimSpace(s[:i]) }
+	return s
+}
+
+func main() {
+	mode := flag.String("mode", ${JSON.stringify(mode)}, "fix_frag_udp 或 zero_udp_csum")
+	inPath := flag.String("in", ${JSON.stringify(inFile)}, "來源 PCAP")
+	outPath := flag.String("out", ${JSON.stringify(outFile)}, "輸出 PCAP")
+	flag.Parse()
+
+	if *mode != "fix_frag_udp" && *mode != "zero_udp_csum" {
+		log.Fatalf("不支援的 mode: %s", *mode)
+	}
+	inAbs, err := filepath.Abs(*inPath)
+	if err != nil { log.Fatal(err) }
+	outAbs, err := filepath.Abs(*outPath)
+	if err != nil { log.Fatal(err) }
+	if inAbs == outAbs { log.Fatal("輸出路徑不可與來源相同") }
+
+	fixMap := map[flowKey]uint16{}
+	if *mode == "fix_frag_udp" {
+		inF, err := os.Open(inAbs)
+		if err != nil { log.Fatalf("開啟 PCAP 失敗: %v", err) }
+		cmd := exec.Command(
+			"tshark", "-o", "udp.check_checksum:TRUE", "-r", "-",
+			"-Y", "udp.checksum.status==0", "-Tfields",
+			"-e", "ip.src", "-e", "ip.dst", "-e", "ip.id",
+			"-e", "udp.srcport", "-e", "udp.dstport", "-e", "udp.checksum_calculated",
+		)
+		cmd.Stdin = inF
+		raw, err := cmd.Output()
+		_ = inF.Close()
+		if err != nil { log.Fatalf("tshark 失敗: %v", err) }
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\\n") {
+			p := strings.Split(line, "\\t")
+			if len(p) != 6 { continue }
+			sa, e1 := netip.ParseAddr(firstCSV(p[0]))
+			da, e2 := netip.ParseAddr(firstCSV(p[1]))
+			id, e3 := strconv.ParseUint(firstCSV(p[2]), 0, 16)
+			sp, e4 := strconv.ParseUint(firstCSV(p[3]), 0, 16)
+			dp, e5 := strconv.ParseUint(firstCSV(p[4]), 0, 16)
+			cs, e6 := strconv.ParseUint(firstCSV(p[5]), 0, 16)
+			if e1 == nil && e2 == nil && sa.Is4() && da.Is4() && e3 == nil && e4 == nil && e5 == nil && e6 == nil {
+				c := uint16(cs)
+				if c == 0 { c = 0xffff }
+				fixMap[flowKey{sa.As4(), da.As4(), uint16(id), uint16(sp), uint16(dp)}] = c
+			}
+		}
+	}
+
+	inF, err := os.Open(inAbs)
+	if err != nil { log.Fatal(err) }
+	defer inF.Close()
+	br := bufio.NewReaderSize(inF, 64*1024)
+
+	var gh [24]byte
+	if _, err := io.ReadFull(br, gh[:]); err != nil { log.Fatal(err) }
+	var order binary.ByteOrder
+	switch binary.BigEndian.Uint32(gh[0:4]) {
+	case 0xa1b2c3d4, 0xa1b23c4d:
+		order = binary.BigEndian
+	case 0xd4c3b2a1, 0x4d3cb2a1:
+		order = binary.LittleEndian
+	default:
+		log.Fatal("僅支援標準 libpcap (.pcap) 格式（若為 pcapng 請先用 editcap -F pcap 轉檔）")
+	}
+	if lt := order.Uint32(gh[20:24]); lt != 1 {
+		log.Fatalf("目前範例腳本僅支援 Ethernet (linktype=1)，收到 %d", lt)
+	}
+
+	outF, err := os.Create(outAbs)
+	if err != nil { log.Fatal(err) }
+	bw := bufio.NewWriterSize(outF, 64*1024)
+	if _, err := bw.Write(gh[:]); err != nil { log.Fatal(err) }
+
+	patched := 0
+	var ph [16]byte
+	var buf []byte
+	for {
+		if _, err := io.ReadFull(br, ph[:]); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			log.Fatal(err)
+		}
+		incl := order.Uint32(ph[8:12])
+		if incl > maxPktBytes { log.Fatalf("封包長度過大: %d", incl) }
+		if cap(buf) < int(incl) { buf = make([]byte, incl) }
+		pkt := buf[:incl]
+		if _, err := io.ReadFull(br, pkt); err != nil { log.Fatal(err) }
+
+		if len(pkt) >= 42 {
+			off := 12
+			et := binary.BigEndian.Uint16(pkt[off : off+2])
+			for (et == 0x8100 || et == 0x88a8 || et == 0x9100) && len(pkt) >= off+6 {
+				off += 4
+				et = binary.BigEndian.Uint16(pkt[off : off+2])
+			}
+			ipStart := off + 2
+			if et == 0x0800 && len(pkt) >= ipStart+20 && (pkt[ipStart]>>4) == 4 {
+				ihl := int(pkt[ipStart]&0x0f) * 4
+				fragOff := binary.BigEndian.Uint16(pkt[ipStart+6:ipStart+8]) & 0x1fff
+				if pkt[ipStart+9] == 17 && fragOff == 0 && ihl >= 20 && len(pkt) >= ipStart+ihl+8 {
+					u := ipStart + ihl
+					if *mode == "zero_udp_csum" {
+						pkt[u+6], pkt[u+7] = 0, 0
+						patched++
+					} else {
+						var src, dst [4]byte
+						copy(src[:], pkt[ipStart+12:ipStart+16])
+						copy(dst[:], pkt[ipStart+16:ipStart+20])
+						k := flowKey{src, dst, binary.BigEndian.Uint16(pkt[ipStart+4:ipStart+6]), binary.BigEndian.Uint16(pkt[u:u+2]), binary.BigEndian.Uint16(pkt[u+2:u+4])}
+						if cs, ok := fixMap[k]; ok {
+							binary.BigEndian.PutUint16(pkt[u+6:u+8], cs)
+							patched++
+						}
+					}
+				}
+			}
+		}
+		if _, err := bw.Write(ph[:]); err != nil { log.Fatal(err) }
+		if _, err := bw.Write(pkt); err != nil { log.Fatal(err) }
+	}
+	if err := bw.Flush(); err != nil { log.Fatal(err) }
+	if err := outF.Close(); err != nil { log.Fatal(err) }
+	fmt.Printf("完成（%s）：已更新 %d 筆 UDP Checksum -> %s\\n", *mode, patched, outAbs)
+}`;
+    }
+
+    function getActiveOutputText() {
+      if (activeSubTab === 'cli') {
+        const list = buildCommandList(state);
+        return list.map((item, idx) => `# ${idx + 1}. ${item.step}\n${item.cmd.map(shellQuote).join(' ')}`).join('\n\n');
+      }
+      if (activeSubTab === 'json') {
+        return JSON.stringify(state, null, 2);
+      }
+      if (activeSubTab === 'scapy') {
+        return buildGoPostScript(state);
+      }
+      const inp = shellQuote(state.input_pcap || 'original.pcap');
+      const finalOut = state.rewrite.scapy_post && state.rewrite.scapy_post !== 'none'
+        ? derivePostOutputPcap(state.output_pcap, state.rewrite.scapy_post)
+        : (state.output_pcap || 'rewritten.pcap');
+      const out = shellQuote(finalOut);
+      return [
+        '# 1. 查詢重放機網卡 MAC 與 Gateway Router MAC',
+        'ip link show',
+        'arp -an',
+        '',
+        '# 2. 改寫前後精確封包統計（capinfos -M）',
+        `capinfos -M ${inp}`,
+        `capinfos -M ${out}`,
+        '',
+        '# 3. 抽樣檢查 IP / MAC / VLAN / Port（確認 VLAN 已完全剝離）',
+        '# 提示：Ubuntu 26.04 AppArmor 若阻擋 tshark 直接讀取非 /tmp 路徑，可改用 tshark -r - < file.pcap',
+        `tshark -r ${out} -c 5 -T fields -e frame.number -e eth.src -e eth.dst -e vlan.id -e ip.src -e ip.dst -e tcp.dstport`,
+        '',
+        '# 4. 檢查分片 UDP 與 TCP Checksum 是否異常（Wireshark 2.2+ 語法）',
+        `tshark -o udp.check_checksum:TRUE -r ${out} -Y "udp.checksum.status==0" -Tfields -e frame.number -e ip.id -e udp.checksum -e udp.checksum_calculated`,
+        `tshark -o tcp.check_checksum:TRUE -r ${out} -Y "tcp.checksum.status==0" -Tfields -e frame.number -e tcp.checksum -e tcp.checksum_calculated`
+      ].join('\n');
+    }
+
+    function render() {
+      syncConditionalFields();
+      const { errors, warnings } = validate(state);
+      const box = document.getElementById('validation-box');
+      box.replaceChildren();
+
+      if (errors.length > 0) {
+        box.className = 'rounded-2xl border border-rose-200 bg-rose-50 text-rose-800 p-3.5 text-xs space-y-1';
+        const hdr = document.createElement('div');
+        hdr.className = 'font-semibold';
+        hdr.textContent = `參數有 ${errors.length} 項錯誤需修正`;
+        box.appendChild(hdr);
+        errors.forEach(e => {
+          const row = document.createElement('div');
+          row.textContent = `• ${e}`;
+          box.appendChild(row);
+        });
+        warnings.forEach(w => {
+          const row = document.createElement('div');
+          row.className = 'text-amber-800';
+          row.textContent = `⚠ ${w}`;
+          box.appendChild(row);
+        });
+      } else if (warnings.length > 0) {
+        box.className = 'rounded-2xl border border-amber-200 bg-amber-50 text-amber-800 p-3.5 text-xs space-y-1';
+        const hdr = document.createElement('div');
+        hdr.className = 'font-semibold';
+        hdr.textContent = `參數有效，但有 ${warnings.length} 項提醒`;
+        box.appendChild(hdr);
+        warnings.forEach(w => {
+          const row = document.createElement('div');
+          row.textContent = `• ${w}`;
+          box.appendChild(row);
+        });
+      } else {
+        box.className = 'rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-800 p-3.5 text-xs flex items-center gap-2 font-medium';
+        const span = document.createElement('span');
+        span.textContent = '✓ 設定檢查通過，可直接複製指令、匯出 job.json 或透過後端執行。';
+        box.appendChild(span);
+      }
+
+      const codeEl = document.getElementById('output-code');
+      codeEl.textContent = getActiveOutputText();
+      const colorMap = {
+        cli: 'text-emerald-300',
+        json: 'text-sky-300',
+        verify: 'text-amber-200',
+        scapy: 'text-violet-300'
+      };
+      codeEl.className = `text-xs leading-relaxed font-mono whitespace-pre-wrap break-all ${colorMap[activeSubTab] || 'text-emerald-300'}`;
+
+      document.getElementById('batch-count').textContent = String(batchJobs.length);
+      renderBatchList();
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function renderBatchList() {
+      const container = document.getElementById('batch-list');
+      if (!batchJobs.length) {
+        container.replaceChildren();
+        const empty = document.createElement('div');
+        empty.className = 'bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500';
+        empty.textContent = '尚未加入任何批次任務。請在「參數設定」分頁調整後點擊「加入批次清單」。';
+        container.appendChild(empty);
+        return;
+      }
+
+      container.innerHTML = batchJobs.map((job, idx) => {
+        const passes = Number(job.rewrite?.vlan_strip_passes ?? (job.rewrite?.vlan_del ? 1 : 0)) || 0;
+        const srcMap = job.rewrite?.srcipmap || '';
+        const dstMap = job.rewrite?.dstipmap || '';
+        const post = job.rewrite?.scapy_post || 'none';
+        return `
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0 space-y-1">
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-slate-100 text-slate-700">#${idx + 1}</span>
+              <span class="font-mono text-xs sm:text-sm font-semibold text-slate-900 truncate">${escapeHtml(job.input_pcap)} → ${escapeHtml(job.output_pcap)}</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 text-[11px] text-slate-600">
+              ${job.use_tcpprep ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">tcpprep:${escapeHtml(job.tcpprep_mode)}</span>` : ''}
+              ${passes > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">VLAN 剝離 ×${passes}</span>` : ''}
+              ${srcMap ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 font-mono">src ${escapeHtml(srcMap)}</span>` : ''}
+              ${dstMap ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 font-mono">dst ${escapeHtml(dstMap)}</span>` : ''}
+              ${post && post !== 'none' ? `<span class="px-2 py-0.5 rounded-full bg-violet-50 text-violet-700">Go:${escapeHtml(post)}</span>` : ''}
+              ${job.replay?.enabled ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">重放 ${escapeHtml(job.replay.interface)} (loop=${escapeHtml(job.replay.loop)})</span>` : ''}
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" data-load-idx="${idx}" class="btn-load-job px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-indigo-400 text-xs font-medium text-slate-700 transition">載入編輯</button>
+            <button type="button" data-del-idx="${idx}" class="btn-del-job px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 text-xs font-medium text-slate-500 transition">刪除</button>
+          </div>
+        </div>`;
+      }).join('');
+
+      container.querySelectorAll('.btn-load-job').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.loadIdx);
+          if (!batchJobs[i]) return;
+          state = normalizeJobState(batchJobs[i]);
+          writeStateToForm();
+          switchTab('builder');
+          render();
+          showToast(`已載入任務 #${i + 1}`);
+        });
+      });
+      container.querySelectorAll('.btn-del-job').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.delIdx);
+          batchJobs.splice(i, 1);
+          saveBatch();
+          render();
+          showToast('已從批次清單移除');
+        });
+      });
+    }
+
+    function switchTab(tabName) {
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        const active = b.dataset.tab === tabName;
+        b.classList.toggle('tab-active', active);
+        b.classList.toggle('tab-inactive', !active);
+      });
+      document.querySelectorAll('.tab-panel').forEach(p => {
+        p.classList.toggle('hidden', p.id !== `panel-${tabName}`);
+      });
+    }
+
+    async function apiPost(url, payload) {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json().catch(() => ({}));
+      return { ok: resp.ok, status: resp.status, data };
+    }
+
+    async function probeBackendHealth() {
+      if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+      try {
+        const resp = await fetch('/api/health', { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data?.status !== 'ok') return;
+        backendConnected = true;
+
+        const banner = document.getElementById('backend-banner');
+        const bannerText = document.getElementById('backend-banner-text');
+        const badges = document.getElementById('tool-badges');
+        banner.className = 'bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs sm:text-sm text-emerald-900';
+        bannerText.textContent = '已連線至本機 Go 後端（/api/* 就緒，預設 dry_run=true）';
+
+        badges.replaceChildren();
+        const tools = data.tools || {};
+        ['tcpprep', 'tcprewrite', 'tcpreplay', 'tshark', 'capinfos'].forEach(name => {
+          const ok = Boolean(tools[name]);
+          const pill = document.createElement('span');
+          pill.className = `tool-pill ${ok ? 'tool-pill-ok' : 'tool-pill-miss'}`;
+          const dot = document.createElement('span');
+          dot.className = 'tool-dot';
+          pill.appendChild(dot);
+          pill.appendChild(document.createTextNode(`${name}${ok ? '' : ' (未安裝)'}`));
+          badges.appendChild(pill);
+        });
+
+        document.getElementById('btn-run-api').disabled = false;
+        document.getElementById('btn-verify-api').disabled = false;
+        document.getElementById('btn-run-batch-api').disabled = false;
+      } catch (_) {}
+    }
+
+    function startStatusPolling(titlePrefix) {
+      stopStatusPolling();
+      document.getElementById('btn-stop-api').disabled = false;
+      const poll = async () => {
+        try {
+          const resp = await fetch('/api/status', { cache: 'no-store' });
+          if (!resp.ok) return;
+          const st = await resp.json();
+          const lines = (st.logs || []).slice();
+          if (st.error) lines.push(`[ERROR] ${st.error}`);
+          if (!st.running) {
+            stopStatusPolling();
+            document.getElementById('btn-stop-api').disabled = true;
+            const suffix = st.canceled ? '已中止' : (st.error ? '失敗' : '完成');
+            setDrawer(`${titlePrefix} — ${suffix} (${st.job_id || ''})`, lines);
+          } else {
+            setDrawer(`${titlePrefix} — 執行中 (${st.job_id || ''})`, lines);
+          }
+        } catch (_) {}
+      };
+      poll();
+      statusPollTimer = setInterval(poll, 700);
+    }
+
+    // Bind tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // Bind subtabs
+    document.querySelectorAll('.subtab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeSubTab = btn.dataset.subtab;
+        document.querySelectorAll('.subtab-btn').forEach(b => {
+          const active = b.dataset.subtab === activeSubTab;
+          b.classList.toggle('subtab-active', active);
+          b.classList.toggle('subtab-inactive', !active);
+        });
+        render();
+      });
+    });
+
+    // Bind inputs
+    document.querySelectorAll('.cfg-input, #use_tcpprep, #fixcsum, #mtu_trunc, #replay_enabled, #dry_run').forEach(el => {
+      el.addEventListener('input', () => { readFormIntoState(); render(); });
+      el.addEventListener('change', () => { readFormIntoState(); render(); });
+    });
+
+    // Presets
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const p = PRESETS[btn.dataset.preset];
+        if (!p) return;
+        state = structuredClone(p);
+        writeStateToForm();
+        render();
+        showToast(`已套用範本：${btn.textContent}`);
+      });
+    });
+
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      state = createEmptyState();
+      writeStateToForm();
+      render();
+      showToast('已重設為空白安全設定（dry_run=true）');
+    });
+
+    document.getElementById('btn-copy-active').addEventListener('click', () => {
+      copyText(getActiveOutputText());
+    });
+
+    document.getElementById('btn-download-json').addEventListener('click', () => {
+      const { errors } = validate(state);
+      if (errors.length && !confirm(`目前設定仍有 ${errors.length} 項錯誤，確定仍要下載 job.json 嗎？`)) return;
+      downloadFile('job.json', JSON.stringify(state, null, 2));
+    });
+
+    document.getElementById('import-json').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (file.size > MAX_IMPORT_BYTES) {
+        showToast('匯入檔案過大（上限 2 MiB）');
+        e.target.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => showToast('讀取檔案失敗');
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result));
+          if (!isPlainObject(parsed)) {
+            showToast('請匯入單筆 job.json 物件（不支援陣列）');
+            return;
+          }
+          state = normalizeJobState(parsed);
+          writeStateToForm();
+          render();
+          showToast(`已匯入 ${file.name}（預設基底為空白設定，未混入 Arbor 範本）`);
+        } catch (_) {
+          showToast('JSON 格式解析失敗，請檢查檔案內容');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+
+    document.getElementById('btn-add-batch').addEventListener('click', () => {
+      if (batchJobs.length >= MAX_BATCH_ITEMS) {
+        showToast(`批次清單已達上限 ${MAX_BATCH_ITEMS} 筆`);
+        return;
+      }
+      const { errors } = validate(state);
+      if (errors.length) {
+        showToast('請先修正設定錯誤再加入批次清單');
+        return;
+      }
+      batchJobs.push(structuredClone(state));
+      saveBatch();
+      render();
+      showToast(`已加入批次清單（目前共 ${batchJobs.length} 筆）`);
+    });
+
+    document.getElementById('btn-simulate').addEventListener('click', () => {
+      clearSimTimers();
+      stopStatusPolling();
+      const drawer = document.getElementById('sim-drawer');
+      const titleEl = document.getElementById('sim-drawer-title');
+      const log = document.getElementById('sim-log');
+      const { errors } = validate(state);
+      const cmds = buildCommandList(state);
+      drawer.classList.remove('hidden');
+      titleEl.textContent = '流程模擬紀錄（非實際封包發送）';
+      log.replaceChildren();
+      if (errors.length) {
+        errors.forEach(e => appendLogLine(log, `[ERROR] ${e}`, 'text-rose-400'));
+        return;
+      }
+      appendLogLine(log, '[INFO] 開始模擬 Go pipeline dry-run 檢查...', 'text-slate-400');
+      cmds.forEach((item, idx) => {
+        const tid = setTimeout(() => {
+          appendLogLine(log, `$ ${item.cmd.map(shellQuote).join(' ')}`, 'text-emerald-300');
+          appendLogLine(log, `[OK] ${item.step} 指令語法與參數順序就緒`, 'text-slate-400');
+        }, (idx + 1) * 260);
+        simTimers.push(tid);
+      });
+    });
+
+    document.getElementById('btn-run-api').addEventListener('click', async () => {
+      if (!backendConnected) return showToast('尚未連線至 Go 後端');
+      const { errors } = validate(state);
+      if (errors.length) return showToast('請先修正設定錯誤再送出執行');
+      if (!state.dry_run && !confirm('即將以 dry_run=false 在本機實際執行改寫或封包重放，確定繼續？')) return;
+
+      clearSimTimers();
+      stopStatusPolling();
+      setDrawer('後端執行 (/api/run)', ['[INFO] 正在送出請求至 Go 後端...']);
+      try {
+        const { ok, status, data } = await apiPost('/api/run', state);
+        if (!ok) {
+          const lines = (data.logs || []).slice();
+          lines.push(`[ERROR] HTTP ${status}: ${data.error || '執行失敗'}`);
+          setDrawer('後端執行失敗 (/api/run)', lines);
+          return;
+        }
+        if (data.running) {
+          showToast(`背景任務已啟動：${data.job_id}`);
+          startStatusPolling(`背景任務 (${data.dry_run ? 'Dry-Run' : 'Live'})`);
+        } else {
+          setDrawer(`後端執行完成（dry_run=${data.dry_run}）`, data.logs || []);
+          showToast(`執行完成（${data.job_id || ''}）`);
+        }
+      } catch (err) {
+        setDrawer('後端連線失敗 (/api/run)', [`[ERROR] ${err?.message || err}`]);
+      }
+    });
+
+    document.getElementById('btn-stop-api').addEventListener('click', async () => {
+      try {
+        const { data } = await apiPost('/api/stop', {});
+        showToast(data.message || '已送出中止訊號');
+      } catch (_) {
+        showToast('送出 /api/stop 失敗');
+      }
+    });
+
+    document.getElementById('btn-verify-api').addEventListener('click', async () => {
+      if (!backendConnected) return showToast('尚未連線至 Go 後端');
+      const defaultPath = state.dry_run ? (state.input_pcap || state.output_pcap) : (state.output_pcap || state.input_pcap);
+      const pcapPath = prompt('請輸入要驗證的本機 PCAP 路徑：', defaultPath || '');
+      if (!pcapPath) return;
+
+      clearSimTimers();
+      stopStatusPolling();
+      setDrawer('後端驗證 PCAP (/api/verify)', [`[INFO] 正在驗證 ${pcapPath}...`]);
+      try {
+        const { ok, status, data } = await apiPost('/api/verify', {
+          pcap_path: pcapPath.trim(),
+          sample_count: 5,
+          check_udp: true,
+          check_tcp: true
+        });
+        if (!ok) {
+          setDrawer('後端驗證失敗 (/api/verify)', [`[ERROR] HTTP ${status}: ${data.error || '驗證失敗'}`]);
+          return;
+        }
+        const lines = [];
+        lines.push(`[OK] 檔案：${data.pcap_path}`);
+        if (data.capinfos) {
+          lines.push('--- capinfos -M ---');
+          data.capinfos.split('\n').forEach(l => lines.push(l));
+        }
+        lines.push(`--- 抽樣封包 (${(data.sample_lines || []).length} 筆) ---`);
+        (data.sample_lines || []).forEach(l => lines.push(l));
+        lines.push(`--- 異常 UDP Checksum (${(data.bad_udp || []).length} 筆) ---`);
+        (data.bad_udp || []).forEach(l => lines.push(`[WARN] ${l}`));
+        lines.push(`--- 異常 TCP Checksum (${(data.bad_tcp || []).length} 筆) ---`);
+        (data.bad_tcp || []).forEach(l => lines.push(`[WARN] ${l}`));
+        setDrawer('後端驗證結果 (/api/verify)', lines);
+      } catch (err) {
+        setDrawer('後端連線失敗 (/api/verify)', [`[ERROR] ${err?.message || err}`]);
+      }
+    });
+
+    document.getElementById('btn-run-batch-api').addEventListener('click', async () => {
+      if (!backendConnected) return showToast('尚未連線至 Go 後端');
+      if (!batchJobs.length) return showToast('批次清單目前是空的');
+      const dryRun = state.dry_run !== false;
+      if (!dryRun && !confirm(`即將以 dry_run=false 執行全部 ${batchJobs.length} 筆批次任務，確定繼續？`)) return;
+
+      const payload = {
+        dry_run: dryRun,
+        async: true,
+        jobs: batchJobs.map(j => ({ ...normalizeJobState(j), dry_run: dryRun }))
+      };
+      switchTab('builder');
+      clearSimTimers();
+      stopStatusPolling();
+      setDrawer('批次任務 (/api/run-batch)', [`[INFO] 正在送出 ${batchJobs.length} 筆批次任務...`]);
+      try {
+        const { ok, status, data } = await apiPost('/api/run-batch', payload);
+        if (!ok) {
+          setDrawer('批次任務啟動失敗 (/api/run-batch)', [`[ERROR] HTTP ${status}: ${data.error || '失敗'}`]);
+          return;
+        }
+        showToast(`批次任務已啟動：${data.job_id}`);
+        startStatusPolling(`批次任務 (${dryRun ? 'Dry-Run' : 'Live'})`);
+      } catch (err) {
+        setDrawer('批次連線失敗 (/api/run-batch)', [`[ERROR] ${err?.message || err}`]);
+      }
+    });
+
+    document.getElementById('btn-close-sim').addEventListener('click', () => {
+      clearSimTimers();
+      document.getElementById('sim-drawer').classList.add('hidden');
+    });
+
+    document.getElementById('btn-export-batch-json').addEventListener('click', () => {
+      if (!batchJobs.length) return showToast('批次清單目前是空的');
+      downloadFile('batch_jobs.json', JSON.stringify(batchJobs, null, 2));
+    });
+
+    document.getElementById('btn-export-batch-sh').addEventListener('click', () => {
+      if (!batchJobs.length) return showToast('批次清單目前是空的');
+      const lines = ['#!/usr/bin/env bash', 'set -euo pipefail', ''];
+      batchJobs.forEach((job, i) => {
+        lines.push(`printf '%s\\n' ${shellQuote(`=== Running Job #${i + 1}: ${job.input_pcap} ===`)}`);
+        buildCommandList(job).forEach(c => lines.push(c.cmd.map(shellQuote).join(' ')));
+        lines.push('');
+      });
+      downloadFile('run_batch.sh', lines.join('\n'), 'text/x-shellscript');
+    });
+
+    document.getElementById('btn-clear-batch').addEventListener('click', () => {
+      if (!batchJobs.length) return;
+      if (!confirm(`確定要清空全部 ${batchJobs.length} 筆批次任務嗎？`)) return;
+      batchJobs = [];
+      saveBatch();
+      render();
+      showToast('已清空批次清單');
+    });
+
+    document.getElementById('btn-copy-server').addEventListener('click', () => {
+      copyText(document.getElementById('server-code').textContent, '已複製 Go 專案結構與指令');
+    });
+
+    // Init
+    writeStateToForm();
+    render();
+    probeBackendHealth();
+  </script>
+</body>
+</html>
